@@ -43,6 +43,15 @@ test("files: listed, read, saved over the copy read, refused over a newer one, n
     assert.equal((await call("GET", `/file?doc=${encodeURIComponent(doc)}`)).status, 404, doc);
     assert.equal((await call("PUT", "/file", { doc, text: "x", sha: "" })).status, 404, doc);
   }
+  // new docs, moves, copies and deletes stay in the vault; a delete lands in .trash
+  assert.equal((await call("PUT", "/file", { doc: "team/new/idea.md", text: "# Idea\n", sha: "" })).status, 200);
+  assert.equal((await call("PUT", "/file", { doc: "team/new/idea.md", text: "again", sha: "" })).status, 409);
+  assert.equal((await call("PUT", "/file", { doc: "team/../escape.md", text: "x", sha: "" })).status, 404);
+  assert.equal((await call("POST", "/change", { vault: "team", ops: [{ from: "new/idea.md", to: "plans/idea.md" }, { from: "plans/q1.md", to: "plans/q1 copy.md", copy: true }] })).status, 200);
+  assert.equal((await call("POST", "/change", { vault: "team", ops: [{ from: "plans/idea.md", to: "../out.md" }] })).status, 400);
+  assert.equal((await call("POST", "/change", { vault: "team", ops: [{ from: "plans/idea.md", to: "plans/q1.md" }] })).status, 409);
+  assert.equal((await call("POST", "/change", { vault: "team", ops: [{ from: "plans/idea.md", to: null }] })).status, 200);
+  assert.deepEqual((await call("GET", "/files")).json.docs, ["team/link.md", "team/plans/q1 copy.md", "team/plans/q1.md"]);
   assert.equal(await readFile(join(dir, "secret.md"), "utf8"), "outside");
   await harness.lifecycle.dispose();
 });

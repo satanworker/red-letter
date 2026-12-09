@@ -8,13 +8,13 @@ import { createStore } from "solid-js/store";
 import { doc } from "../doc/docStore.ts";
 import { openPulls, prDetails, reviewBranch, type PrLink, type PrThread } from "../repo/pulls.ts";
 import { commitToPr, readPr, type Pr } from "./commentsPr.ts";
+import { GITHUB } from "../github.ts";
 import { errorText, toast } from "../toast.ts";
 
 type Target = { repo: string; branch: string; path: string; viaPr: boolean };
 export type Mode = "pr" | "file";
 const modeKey = (repo: string) => `rl_comments:${repo}`;
 const [state, set] = createStore({
-  fileOnly: false, // no pull requests to comment on: the bb plugin's build (bb/commentsStore.ts)
   viaPr: false,
   pr: null as Pr | null,
   text: null as string | null,
@@ -55,11 +55,11 @@ export const targetPr = () => state.prs.find((p) => p.head === cur?.branch) ?? s
 // New comments go to a pull request (GitHub review comments) rather than into the file: in PR mode for anyone who
 // can push (a PR is made for the first one if there's none), and for someone who can't edit the branch (a reviewer
 // with read access) whenever a PR is open, whatever the mode says.
-export const commentsOnPr = () => (state.mode === "pr" && doc.session?.canWrite === true) || (targetPr() !== null && !(doc.session?.canWrite || state.viaPr));
+export const commentsOnPr = () => GITHUB && ((state.mode === "pr" && doc.session?.canWrite === true) || (targetPr() !== null && !(doc.session?.canWrite || state.viaPr)));
 // Which threads the panel and the text show: the toggle's side, the PR's or the file's (the PR's when the file's is
 // locked: no edit rights). No toggle (no PR, no edit rights): null, every thread.
 export const commentsShown = (): Mode | null =>
-  !(targetPr() || doc.session?.canWrite) ? null : !(doc.session?.canWrite || state.viaPr) ? "pr" : state.mode;
+  !GITHUB || !(targetPr() || doc.session?.canWrite) ? null : !(doc.session?.canWrite || state.viaPr) ? "pr" : state.mode;
 export function setCommentsMode(mode: Mode) {
   set("mode", mode);
   if (cur) localStorage.setItem(modeKey(cur.repo), mode);

@@ -7,8 +7,8 @@ import type { Context } from "hono";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
-import { readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
-import { dirname, extname, join, sep } from "node:path";
+import { copyFile, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -61,6 +61,19 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     } catch {
       return null; // not there
     }
+  }
+
+  // The same for a file that may not exist yet (a new doc, where one is moved to): its nearest existing folder has to
+  // be inside the vault. No dot-names: they're hidden from the list (and .trash is ours).
+  async function placeOf(vaultId: string, path: string): Promise<string | null> {
+    const vault = (await local()).find((v) => v.id === vaultId);
+    const parts = path.split("/");
+    if (!vault || extname(path).toLowerCase() !== ".md" || parts.some((p) => !p || p.startsWith(".")) || normalize(path) !== parts.join(sep)) return null;
+    const root = await realpath(vault.rootPath);
+    let dir = dirname(join(root, path));
+    while (!existsSync(dir)) dir = dirname(dir);
+    const real = await realpath(dir);
+    return real === root || real.startsWith(root + sep) ? join(root, path) : null;
   }
 
   bb.http.route("GET", "/app", (c) => c.html(page));
@@ -125,7 +138,15 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
       return c.json({ error: "A save needs doc, text (up to 5 MB) and sha." }, 400);
     }
     const file = await fileOf(input.doc, [".md"]);
-    if (!file) return c.json({ error: "No such document." }, 404);
+    if (!file) {
+      // sha "": a new doc, made only where there is none
+      const slash = input.doc.indexOf("/");
+      const place = input.sha === "" && slash > 0 ? await placeOf(input.doc.slice(0, slash), input.doc.slice(slash + 1)) : null;
+      if (!place || existsSync(place)) return c.json({ error: "No such document." }, 404);
+      await mkdir(dirname(place), { recursive: true });
+      await writeFile(place, input.text, { flag: "wx" });
+      return c.json({ sha: sha(input.text) });
+    }
     const now = await readFile(file, "utf8");
     if (sha(now) !== input.sha) return c.json({ error: "The file changed since it was read.", text: now, sha: sha(now) }, 409);
     // written whole beside the file, then moved over it: a crash mid-write leaves the old file
@@ -133,6 +154,31 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     await writeFile(tmp, input.text);
     await rename(tmp, file);
     return c.json({ sha: sha(input.text) });
+  });
+
+  // Docs moved, copied or deleted (to: null) in one vault: the file tree's rename, drag, duplicate and delete. All of
+  // them are checked before any is done. A deleted doc goes to the vault's .trash folder, not away: there is no git
+  // history here to bring it back from.
+  bb.http.route("POST", "/change", async (c) => {
+    const input = (await c.req.json().catch(() => null)) as { vault?: unknown; ops?: unknown } | null;
+    const ops = Array.isArray(input?.ops) ? (input.ops as { from?: unknown; to?: unknown; copy?: unknown }[]) : [];
+    if (typeof input?.vault !== "string" || !ops.length || ops.length > 2000) return c.json({ error: "A change needs a vault and ops." }, 400);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const todo: { from: string; to: string; copy: boolean }[] = [];
+    for (const op of ops) {
+      if (typeof op?.from !== "string" || (op.to !== null && typeof op.to !== "string")) return c.json({ error: "An op needs from and to." }, 400);
+      const from = await fileOf(`${input.vault}/${op.from}`, [".md"]);
+      if (!from) return c.json({ error: `${op.from} isn't in the vault any more.` }, 404);
+      const to = op.to === null ? join(await realpath((await local()).find((v) => v.id === input.vault)!.rootPath), ".trash", stamp, op.from) : await placeOf(input.vault, op.to);
+      if (!to) return c.json({ error: `${String(op.to)} isn't a place in the vault.` }, 400);
+      if (existsSync(to)) return c.json({ error: `${String(op.to)} already exists.` }, 409);
+      todo.push({ from, to, copy: op.copy === true });
+    }
+    for (const { from, to, copy } of todo) {
+      await mkdir(dirname(to), { recursive: true });
+      await (copy ? copyFile(from, to) : rename(from, to));
+    }
+    return c.json({ ok: true });
   });
 
   // A picture linked from a doc. sandbox: an SVG opened by its own URL can't run script as bb.

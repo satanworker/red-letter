@@ -11,6 +11,7 @@ import {
   experimental_useAppPanel as useAppPanel,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
+  useComposer,
   useComposers,
 } from "@get-bb/plugin-sdk/app";
 
@@ -67,35 +68,40 @@ function ChatTab({ params }: { subPath: string; params?: unknown }) {
   return <ThreadChat threadId={threadId} variant="compact" />;
 }
 
-function RedLetter({ subPath }: { subPath: string }) {
-  const navigate = useBbNavigate();
-  const panel = useAppPanel();
+// The app in a frame. doc: the doc to show ("<vault>/<path>", "" for the app's own start page); the frame loads once
+// and later docs are sent to it, so switching doesn't reload it.
+function Frame({ doc, onOpened, onChat }: { doc: string; onOpened?: (doc: string) => void; onChat: (text: string) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const doc = subPath.split("/").map(decodeURIComponent).join("/");
-  // the frame loads once, on the doc bb's URL named then; later ones are sent to it, so switching docs doesn't reload it
   const first = useRef(doc);
   const shown = useRef(doc);
-  const [asking, setAsking] = useState<string | null>(null); // the quote waiting for a chat to be picked
-  const [pending, setPending] = useState<{ threadId: string; text: string } | null>(null);
-  const composers = useComposers();
-
+  const handlers = useRef({ onOpened, onChat });
+  handlers.current = { onOpened, onChat };
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== location.origin || e.source !== frame.current?.contentWindow || typeof e.data?.doc !== "string") return;
       if (e.data.type === "red-letter:opened") {
         shown.current = e.data.doc;
-        navigate.toPluginPanel("docs", { subPath: e.data.doc, replace: true });
-      } else if (e.data.type === "red-letter:chat" && typeof e.data.quote === "string") {
-        setAsking(quoted(e.data.doc, e.data.quote));
-      }
+        handlers.current.onOpened?.(e.data.doc);
+      } else if (e.data.type === "red-letter:chat" && typeof e.data.quote === "string") handlers.current.onChat(quoted(e.data.doc, e.data.quote));
     };
     addEventListener("message", onMessage);
     return () => removeEventListener("message", onMessage);
-  }, [navigate]);
+  }, []);
   useEffect(() => {
     if (doc && doc !== shown.current) frame.current?.contentWindow?.postMessage({ type: "red-letter:open", doc }, location.origin);
     shown.current = doc;
   }, [doc]);
+  return <iframe ref={frame} title="Red Letter" src={`${APP}${first.current ? `?doc=${encodeURIComponent(first.current)}` : ""}`} className="block h-full w-full border-0" />;
+}
+
+// The page: bb's URL keeps the open doc. "Add to chat" asks which chat and opens it in the side panel.
+function RedLetter({ subPath }: { subPath: string }) {
+  const navigate = useBbNavigate();
+  const panel = useAppPanel();
+  const doc = subPath.split("/").map(decodeURIComponent).join("/");
+  const [asking, setAsking] = useState<string | null>(null); // the quote waiting for a chat to be picked
+  const [pending, setPending] = useState<{ threadId: string; text: string } | null>(null);
+  const composers = useComposers();
   // the picked chat's composer appears a moment after its tab does
   useEffect(() => {
     const composer = pending && composers.find((c) => c.scope.kind === "thread" && c.scope.threadId === pending.threadId);
@@ -119,7 +125,7 @@ function RedLetter({ subPath }: { subPath: string }) {
 
   return (
     <div className="relative h-full w-full">
-      <iframe ref={frame} title="Red Letter" src={`${APP}${first.current ? `?doc=${encodeURIComponent(first.current)}` : ""}`} className="block h-full w-full border-0" />
+      <Frame doc={doc} onOpened={(d) => navigate.toPluginPanel("docs", { subPath: d, replace: true })} onChat={setAsking} />
       {asking !== null && (
         <div className="absolute inset-0 z-10 flex items-start justify-center bg-black/20 pt-[15vh]" onClick={() => setAsking(null)}>
           <div
@@ -137,7 +143,24 @@ function RedLetter({ subPath }: { subPath: string }) {
   );
 }
 
+// A doc beside a thread's chat, in the thread's side panel (its "+"), as bb's Docs opens one there. "Add to chat" is
+// this thread's composer: no asking.
+function DocTab({ params }: { threadId: string; params?: unknown }) {
+  const composer = useComposer();
+  const given = (params as { doc?: unknown } | undefined)?.doc;
+  return (
+    <Frame
+      doc={typeof given === "string" ? given : ""}
+      onChat={(text) => {
+        composer.insert(text, { at: "end", block: true });
+        composer.focus();
+      }}
+    />
+  );
+}
+
 export default definePluginApp((app) => {
   app.slots.navPanel({ id: PANEL, title: "Red Letter", icon: "MessageSquare", path: "docs", component: RedLetter });
   app.slots.experimental_tab({ context: chatTab.context, availability: "action", id: chatTab.id, title: "Chat", icon: "MessageSquare", component: ChatTab, layout: "flush" });
+  app.slots.experimental_tab({ context: { kind: "thread" }, availability: "action", id: "doc", title: "Red Letter", icon: "MessageSquare", component: DocTab, layout: "flush" });
 });

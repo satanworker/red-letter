@@ -1,6 +1,7 @@
 // The bb plugin's copy of the app: `bun build-bb.ts` writes ../bb/web/ (main.js, main.css, icons), which bb/server.ts
-// serves and bb/app.tsx frames. Same editor and comments; the modules that reach GitHub, Automerge and the hub are
-// swapped for the ones in src/bb/, which read and save files of bb's Docs vaults.
+// serves and bb/app.tsx frames. The same screens and stores; only the services under them are swapped for the ones in
+// src/bb/ (AGENTS.md: "services are dumb"), which read and save files of bb's Docs vaults instead of asking GitHub,
+// Automerge and the hub. A module in src/bb/ imports the real one it stands in for, to re-export what it keeps.
 import { SolidPlugin } from "@dschz/bun-plugin-solid";
 import tailwind from "bun-plugin-tailwind";
 import { rmSync } from "node:fs";
@@ -10,13 +11,11 @@ const src = `${import.meta.dir}/src`;
 const out = resolve(import.meta.dir, "../bb/web");
 const swap: Record<string, string> = {
   "github.ts": "bb/github.ts",
+  "repo/repoService.ts": "bb/repoService.ts",
+  "repo/pulls.ts": "bb/pulls.ts",
   "doc/session.ts": "bb/session.ts",
   "doc/sync.ts": "bb/sync.ts",
-  "comments/commentsStore.ts": "bb/commentsStore.ts",
-  "repo/repoStore.ts": "bb/repoStore.ts",
-  "repo/pulls.ts": "bb/github-less.ts",
-  "repo/repoService.ts": "bb/github-less.ts",
-  "pulls/pullsStore.ts": "bb/github-less.ts",
+  "doc/chat.ts": "bb/chat.ts",
 };
 
 rmSync(out, { recursive: true, force: true });
@@ -27,6 +26,7 @@ const res = await Bun.build({
   conditions: ["browser"],
   minify: true,
   naming: { entry: "[name].[ext]", chunk: "[name]-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+  publicPath: "/api/v1/plugins/red-letter/http/", // where bb serves the plugin's routes: the app's router changes the page's URL, so icons can't be relative to it
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   plugins: [
     {
@@ -35,7 +35,7 @@ const res = await Bun.build({
         b.onResolve({ filter: /^@automerge\// }, () => ({ path: `${src}/bb/none.ts` }));
         b.onResolve({ filter: /^\.{1,2}\/.*\.tsx?$/ }, (a) => {
           const to = swap[relative(src, resolve(dirname(a.importer), a.path))];
-          return to && `${src}/${to}` !== a.importer ? { path: `${src}/${to}` } : undefined;
+          return to && !a.importer.startsWith(`${src}/bb/`) ? { path: `${src}/${to}` } : undefined;
         });
       },
     },

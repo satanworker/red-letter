@@ -4,10 +4,11 @@ How Red Letter got built, newest first. Live at [diff.satanworker.com](https://d
 
 ## 2026-12-09: Red Letter as a bb plugin
 
-- **`bb/`: the editor and its comments on bb's Docs vaults**, installed with `bb plugin install`. The app is built a second time (`web/build-bb.ts`) with the modules that reach GitHub, Automerge and the hub swapped for `web/src/bb/`: a file is read and saved through the plugin's routes, and what someone else saved meanwhile (an agent answering a comment) is merged into the open editor. Comments stay in the file, so bb's agent reads and answers them as `@imp` (`bb/skills/red-letter`).
-- **"Add to chat" beside "Add a comment"** on a selection, in bb only: comments are for people, the chat is for the agent. It asks which chat (or a new one), opens that chat as a tab in bb's side panel and puts the selection in its composer as a quote with the doc's path. The side panel's "+" opens a chat too.
-- **The bb screen has the site's header**: the files and comments toggles (⌘\ and ⌘⇧\) over their sidebars, the wordmark, the save state. The files sidebar lists each vault's docs in their folders.
-- `keyLabel` and `keysOf` moved to `palette/keys.ts`, so the editor and the comment panel no longer import the whole command list.
+- **`bb/`: the app on bb's Docs vaults**, installed with `bb plugin install`. It is the same app, built a second time (`web/build-bb.ts`) with only its services swapped (`web/src/bb/`): `github.ts`, `repoService.ts`, `pulls.ts`, `session.ts` and `sync.ts` read and save a vault's files through the plugin's routes instead of GitHub, Automerge and the hub. The screens and stores are untouched, so the file tree, tabs, palette, outline and comments are the site's. A vault is a "repo" (`vault/<id>`) with one branch; what someone else saved meanwhile (an agent answering a comment) is merged into the open editor.
+- **One flag, `GITHUB`** (`github.ts`), hides what needs git where there is none: drafts, pull requests, the branch picker, History, Share.
+- **"Add to chat" beside "Add a comment"** on a selection, in bb only (`doc/chat.ts`): comments are for people, the chat is for the agent. On the Red Letter page it asks which chat and opens it in bb's side panel with the selection quoted in its composer; in a thread's side panel (its "+": a doc beside the chat) it goes to that thread's composer.
+- Comments stay in the file, so bb's agent reads and answers them as `@imp` (`bb/skills/red-letter`).
+- `main.tsx`'s global listeners moved to `listeners.ts`, and `keyLabel`/`keysOf` to `palette/keys.ts`, for the second entry to share.
 
 ## 2026-11-27: The comment panel follows the text
 

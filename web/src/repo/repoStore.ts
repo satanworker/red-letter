@@ -98,6 +98,9 @@ export function navigateTo(path: string) {
   void openRoute(url);
 }
 
+// The selection quoted into a chat: only where there is one, the bb plugin (bb/repoStore.ts).
+export const addToChat: (() => void) | null = null;
+
 // A link in the doc at `from` that isn't a web address (`../extractor/README.md`): a doc of this branch opens in its
 // tab, any other file (code, a folder) on GitHub. `#part` alone, `//host` and other schemes: false, not ours to open.
 export function openDocLink(from: string, href: string): boolean {

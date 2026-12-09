@@ -5,6 +5,7 @@ How Red Letter got built, newest first. Live at [diff.satanworker.com](https://d
 ## 2026-12-09: Red Letter as a bb plugin
 
 - **`bb/`: the editor and its comments on bb's Docs vaults**, installed with `bb plugin install`. The app is built a second time (`web/build-bb.ts`) with the modules that reach GitHub, Automerge and the hub swapped for `web/src/bb/`: a file is read and saved through the plugin's routes, and what someone else saved meanwhile (an agent answering a comment) is merged into the open editor. Comments stay in the file, so bb's agent reads and answers them as `@imp` (`bb/skills/red-letter`).
+- **"Add to chat" beside "Add a comment"** on a selection, in bb only: comments are for people, the chat is for the agent. It asks which chat (or a new one), opens that chat beside the doc and puts the selection in its composer as a quote with the doc's path.
 - `keyLabel` and `keysOf` moved to `palette/keys.ts`, so the editor and the comment panel no longer import the whole command list.
 
 ## 2026-11-27: The comment panel follows the text

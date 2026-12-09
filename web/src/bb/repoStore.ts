@@ -1,7 +1,9 @@
 // In place of ../repo/repoStore.ts in the bb plugin's build: the docs of bb's Docs vaults instead of a GitHub repo.
 // A doc's id is "<vault>/<path>", as in bb's own Docs URLs.
 import { createStore } from "solid-js/store";
-import { openFile } from "../doc/docStore.ts";
+import { plain } from "../comments/inline.ts";
+import { editorView, openFile } from "../doc/docStore.ts";
+import { cellSelection } from "../doc/tables.ts";
 import type { RepoInfo } from "../repo/repoService.ts";
 import { errorText } from "../toast.ts";
 import { HttpError, api, type User } from "./github.ts";
@@ -65,6 +67,18 @@ export function openDocLink(from: string, href: string): boolean {
   void openDoc(`${vault}/${path}`);
   return true;
 }
+
+// "Add to chat" on a selection: its text, without comment markup, goes to the bb page around this app, which asks
+// which chat and puts it in that chat's composer (bb/app.tsx). Comments are for people; this is for the agent.
+export const addToChat =
+  parent === window
+    ? null
+    : () => {
+        const v = editorView();
+        const sel = v && (v.state.field(cellSelection) ?? v.state.selection.main);
+        const quote = v && sel ? plain(v.state.sliceDoc(sel.from, sel.to)).text.trim() : "";
+        if (quote) parent.postMessage({ type: "red-letter:chat", doc: state.path, quote }, location.origin);
+      };
 
 export const showPanel = () => {};
 export const ensurePullRequest = () => Promise.reject(new Error("No pull requests in bb"));

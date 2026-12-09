@@ -1,7 +1,8 @@
 # Red Letter in bb
 
 A [bb](https://getbb.app) plugin: Red Letter's Markdown editor and margin comments on the files of bb's Docs vaults,
-as a "Red Letter" page in bb's navigation. Select text, **Add a comment**, `@` a teammate or `@imp` (the agent).
+as a "Red Letter" page in bb's navigation. Select text, then **Add a comment** for people (`@` a teammate), or **Add to chat** to quote it to the agent: pick a
+chat or a new one, it opens beside the doc with the quote in its composer.
 
 Comments live in the file ([format](../web/src/comments/inline.ts)), so a bb agent reads them with the text and answers
 by editing the file; the skill in `skills/red-letter/` tells it how. An open editor shows the answer a few seconds
@@ -13,7 +14,7 @@ later, merged with whatever is being typed.
   site; the modules that reach GitHub, Automerge and the hub are swapped at build for the ones in `web/src/bb/`.
 - `server.ts`: serves the app and its files: list, read, save-if-unchanged (409 with the newer copy otherwise), pictures.
   Vaults come from `bb docs vaults`; only ones on the server's own disk.
-- `app.tsx`: the bb page, a frame around the app. bb's URL keeps the open doc: `/plugins/red-letter/docs/<vault>/<path>`.
+- `app.tsx`: the bb page, a frame around the app, plus the chat picker and the chat beside the doc (bb's own `ThreadChat`). bb's URL keeps the open doc: `/plugins/red-letter/docs/<vault>/<path>`.
 
 There is no live co-editing, history, drafts or pull requests here: the file is saved 0.8 s after typing stops and read
 again every 3 s.

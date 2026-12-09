@@ -6,7 +6,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Context } from "hono";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,12 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
       const { stdout } = await promisify(execFile)(process.env.BB_CLI ?? "bb", ["docs", "vaults", "--json"]);
       return JSON.parse(stdout) as Vault[];
     });
-  const local = async () => (await vaults()).filter((v) => !v.hostId);
+  // asked once per few seconds, not per request: the CLI takes a quarter of a second, and opening a doc is a dozen requests
+  let listed: { at: number; vaults: Promise<Vault[]> } | undefined;
+  const local = async () => {
+    if (!listed || Date.now() - listed.at > 5000) listed = { at: Date.now(), vaults: vaults() };
+    return (await listed.vaults.catch((e) => ((listed = undefined), Promise.reject(e)))).filter((v) => !v.hostId);
+  };
 
   // "<vault>/<path>" -> the file, or null: an unknown vault, a path that leaves it (.. or a symlink), a kind of file
   // this doesn't serve.
@@ -81,7 +86,11 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
   const built = existsSync(web) ? readdirSync(web) : [];
   if (!built.length) bb.log.warn(`no built app in ${web}: run "bun build-bb.ts" in web/`);
   for (const name of built) {
-    bb.http.route("GET", `/${name}`, async () => new Response(await readFile(join(web, name)), { headers: { "content-type": types[extname(name)] ?? "application/octet-stream", "cache-control": "no-cache" } }));
+    // the browser keeps each file and asks only whether it changed (a rebuild): the app is 1.6 MB
+    const body = readFileSync(join(web, name));
+    const etag = `"${sha(body).slice(0, 16)}"`;
+    const headers = { "content-type": types[extname(name)] ?? "application/octet-stream", "cache-control": "no-cache", etag };
+    bb.http.route("GET", `/${name}`, (c) => (c.req.header("if-none-match") === etag ? new Response(null, { status: 304, headers }) : new Response(body, { headers })));
   }
 
   const me = (c: Context): User => {

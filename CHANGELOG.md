@@ -5,7 +5,6 @@ How Red Letter got built, newest first. Live at [diff.satanworker.com](https://d
 ## 2026-12-09: Red Letter as a bb plugin
 
 - **`bb/`: the editor and its comments on bb's Docs vaults**, installed with `bb plugin install`. The app is built a second time (`web/build-bb.ts`) with the modules that reach GitHub, Automerge and the hub swapped for `web/src/bb/`: a file is read and saved through the plugin's routes, and what someone else saved meanwhile (an agent answering a comment) is merged into the open editor. Comments stay in the file, so bb's agent reads and answers them as `@imp` (`bb/skills/red-letter`).
-- **A table written as HTML is drawn as a table** (`doc/htmlTables.ts`), not as its source: bb's own Docs editor writes one whenever a cell holds more than a line. Cells are edited in place and written back as plain table HTML; scripts, styles and attributes other than colspan/rowspan and a link's href don't survive. No comments on text inside one yet.
 - `keyLabel` and `keysOf` moved to `palette/keys.ts`, so the editor and the comment panel no longer import the whole command list.
 
 ## 2026-11-27: The comment panel follows the text

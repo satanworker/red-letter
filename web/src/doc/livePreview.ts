@@ -12,7 +12,6 @@ import { EditorSelection, Facet, Prec, type Extension, type Range } from "@codem
 import { Decoration, EditorView, ViewPlugin, WidgetType, drawSelection, dropCursor, keymap, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { codeHighlight } from "./highlight.ts";
-import { htmlTableField, htmlTableTheme } from "./htmlTables.ts";
 import { imageField } from "./images.ts";
 import { openHref } from "./links.ts";
 import { mermaidField, mermaidTheme } from "./mermaid.ts";
@@ -450,8 +449,6 @@ export function editorExtensions(): Extension[] {
     preview,
     tableField,
     tableTheme,
-    htmlTableField,
-    htmlTableTheme,
     cellComments,
     mermaidField,
     imageField,

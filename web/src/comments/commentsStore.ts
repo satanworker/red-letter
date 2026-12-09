@@ -14,6 +14,7 @@ type Target = { repo: string; branch: string; path: string; viaPr: boolean };
 export type Mode = "pr" | "file";
 const modeKey = (repo: string) => `rl_comments:${repo}`;
 const [state, set] = createStore({
+  fileOnly: false, // no pull requests to comment on: the bb plugin's build (bb/commentsStore.ts)
   viaPr: false,
   pr: null as Pr | null,
   text: null as string | null,

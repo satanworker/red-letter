@@ -1,0 +1,36 @@
+# Red Letter in bb
+
+A [bb](https://getbb.app) plugin: Red Letter's Markdown editor and margin comments on the files of bb's Docs vaults,
+as a "Red Letter" page in bb's navigation. Select text, **Add a comment**, `@` a teammate or `@imp` (the agent).
+
+Comments live in the file ([format](../web/src/comments/inline.ts)), so a bb agent reads them with the text and answers
+by editing the file; the skill in `skills/red-letter/` tells it how. An open editor shows the answer a few seconds
+later, merged with whatever is being typed.
+
+## How it's put together
+
+- `web/` (generated, committed): the app built by `web/build-bb.ts`. Same editor, comment panel and `docStore` as the
+  site; the modules that reach GitHub, Automerge and the hub are swapped at build for the ones in `web/src/bb/`.
+- `server.ts`: serves the app and its files: list, read, save-if-unchanged (409 with the newer copy otherwise), pictures.
+  Vaults come from `bb docs vaults`; only ones on the server's own disk.
+- `app.tsx`: the bb page, a frame around the app. bb's URL keeps the open doc: `/plugins/red-letter/docs/<vault>/<path>`.
+
+There is no live co-editing, history, drafts or pull requests here: the file is saved 0.8 s after typing stops and read
+again every 3 s.
+
+## Install, develop
+
+```sh
+bb plugin install git:https://github.com/satanworker/red-letter.git@main --subdirectory bb   # or a checkout: bb plugin install ./bb
+cd web && bun install && bun build-bb.ts && bb plugin reload red-letter  # after changing web/src
+cd bb && npm install && npm run typecheck && npm test
+```
+
+## Known limits
+
+- **Don't edit a commented doc in bb's built-in Docs editor.** It rewrites the Markdown when it saves and drops the
+  comment markup. Reading it there is fine.
+- Names come from the Tailscale login up to its `@` (bb opened on the server itself is `local`); avatars are GitHub's
+  for that name. Teammates offered by `@` are the ones bb's People plugin has seen.
+- A mention notifies nobody yet; the agent answers when someone asks it to look at the doc.
+- Two people typing in the same sentence within a few seconds: the later save keeps its own version and says so.

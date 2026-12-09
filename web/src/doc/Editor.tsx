@@ -7,7 +7,7 @@ import { render } from "solid-js/web";
 import { comments, targetPr } from "../comments/commentsStore.ts";
 import type { Thread } from "../comments/inline.ts";
 import { createMentions } from "../comments/Mentions.tsx";
-import { keyLabel } from "../palette/commands.ts";
+import { keyLabel } from "../palette/keys.ts";
 import { AtIcon, TipArrow, btn } from "../ui.tsx";
 import { cancelComment, closeThread, commentable, doc, focusEditor, insertImages, isReading, openThread, setView, startComment, submitComment } from "./docStore.ts";
 import { commentMarks, commentParses } from "./commentMarks.ts";

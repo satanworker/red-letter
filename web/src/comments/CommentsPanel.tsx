@@ -7,7 +7,7 @@
 import { For, Show, createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 import { commentLink, deleteMessage, doc, goToThread, hoverThread, reopenThread, resolveThread, selectThread, submitReply } from "../doc/docStore.ts";
 import { repo } from "../repo/repoStore.ts";
-import { keyLabel } from "../palette/commands.ts";
+import { keyLabel } from "../palette/keys.ts";
 import { Avatar, CommentDotsIcon, GithubMarkIcon, GithubStrokeIcon, ago, badge, btn, card, iconBtn, listKeys, rowHover } from "../ui.tsx";
 import type { Message as Msg, Thread } from "./inline.ts";
 import { MentionText, createMentions } from "./Mentions.tsx";
@@ -122,7 +122,7 @@ export function CommentsPanel(props: { canComment: boolean; threads: Accessor<Th
   return (
     // contents: the cards stay items of the panel's column
     <div class="contents" onKeyDown={keys}>
-      <Show when={targetPr() || doc.session?.canWrite}>
+      <Show when={!comments.fileOnly && (targetPr() || doc.session?.canWrite)}>
         <div class="flex items-start gap-2.5 px-0.5">
           <div role="radiogroup" aria-label="Comments on the pull request or in the file" class={`flex shrink-0 items-center gap-1 rounded-[14px] bg-rule p-0.5 ${sunken}`}>
             {side("pr")}

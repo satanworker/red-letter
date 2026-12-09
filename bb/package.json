@@ -1,0 +1,36 @@
+{
+  "name": "bb-plugin-red-letter",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Red Letter's Markdown editor and margin comments on the files of bb's Docs vaults.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types server.test.ts"
+  },
+  "engines": {
+    "bb": ">=0.48",
+    "bbPluginSdk": ">=0.6.104"
+  },
+  "bb": {
+    "name": "Red Letter",
+    "description": "Red Letter's Markdown editor and margin comments on the files of bb's Docs vaults. Comments live in the file, so agents read and answer them.",
+    "branding": {
+      "icon": "MessageSquare"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.104",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.6.2",
+    "hono": "^4.13.16",
+    "typescript": "^5.7.0"
+  }
+}

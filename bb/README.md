@@ -33,4 +33,5 @@ cd bb && npm install && npm run typecheck && npm test
 - Names come from the Tailscale login up to its `@` (bb opened on the server itself is `local`); avatars are GitHub's
   for that name. Teammates offered by `@` are the ones bb's People plugin has seen.
 - A mention notifies nobody yet; the agent answers when someone asks it to look at the doc.
+- Text inside an HTML table (the kind bb's Docs editor writes for cells with several lines) can be edited but not commented on.
 - Two people typing in the same sentence within a few seconds: the later save keeps its own version and says so.

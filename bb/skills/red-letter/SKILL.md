@@ -5,9 +5,13 @@ description: Read, answer, add or resolve comments on a Markdown document in bb 
 
 # Red Letter comments
 
-People comment on Docs documents in bb's Red Letter page. The comments live in the Markdown file as HTML comments, so
-you read them with the text and answer by editing the file. Get and save the file with `bb docs pull` / `bb docs push`
-(the `docs` skill); an open editor picks your change up within a few seconds.
+People comment on Markdown docs in bb's Red Letter page. The comments live in the file as HTML comments, so you read
+them with the text and answer by editing the file. An open editor picks your change up within a few seconds.
+
+The docs are files of git checkouts on this machine: a bb project's own checkout, or the company docs repo, which the
+plugin keeps in `~/.bb/plugins/red-letter/files/repos/<owner>/<repo>`. Edit the file in place. To put your change on
+GitHub, commit only that file and push as imp: `imp git -C <checkout> commit --only -m "<what changed>" -- <path>`, then
+`imp git -C <checkout> push`. Don't commit or push anything else in the checkout.
 
 ## Format
 

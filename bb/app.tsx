@@ -1,6 +1,6 @@
 // bb-plugin-red-letter — a "Red Letter" page in bb: the app (built from web/ by web/build-bb.ts, served by server.ts)
 // in a frame, so its Solid UI and styles stay its own. bb's URL keeps the open doc:
-// /plugins/red-letter/docs/<vault>/<path>.
+// /plugins/red-letter/docs/<owner>/<repo>/<path>.
 // "Add to chat" on a selection in the doc asks which chat, opens it as a tab in bb's side panel and puts the quote in
 // its composer: comments are for people, the chat is for the agent. The side panel's "+" opens a chat too.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -68,7 +68,7 @@ function ChatTab({ params }: { subPath: string; params?: unknown }) {
   return <ThreadChat threadId={threadId} variant="compact" />;
 }
 
-// The app in a frame. doc: the doc to show ("<vault>/<path>", "" for the app's own start page); the frame loads once
+// The app in a frame. doc: the doc to show ("<owner>/<repo>/<path>", "" for the app's own start page); the frame loads once
 // and later docs are sent to it, so switching doesn't reload it.
 function Frame({ doc, onOpened, onChat }: { doc: string; onOpened?: (doc: string) => void; onChat: (text: string) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);

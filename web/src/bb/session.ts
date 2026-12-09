@@ -1,14 +1,16 @@
-// In place of ../doc/session.ts in the bb plugin's build: one Markdown file in a bb Docs vault, read and saved through
-// the plugin's routes. No CRDT, no git: the editor's text is saved a moment after typing stops, the file is read again
-// every few seconds, and what someone else saved meanwhile (a teammate, an agent replying to a comment) is merged in
-// (merge.ts). Same surface as the real Session, as far as docStore, Editor and sync use it.
+// In place of ../doc/session.ts in the bb plugin's build: one Markdown file of a git checkout on the bb server, read
+// and written through the plugin's routes. No CRDT: the editor's text is written to the file a moment after typing
+// stops (kept, as the real Session keeps unsaved text in a snapshot), the file is read again every few seconds, and
+// what someone else wrote meanwhile (a teammate, an agent replying to a comment) is merged in (merge.ts). Save is the
+// real one's: a commit of the file with the note as its title, pushed, here by imp. Same surface as the real Session,
+// as far as the stores, Editor and sync use it.
 import type { ChangeDesc } from "@codemirror/state";
 import type { Anchor, RLDoc, Status } from "../doc/session.ts";
 import { iconOf } from "../doc/docSelectors.ts";
 import { toast } from "../toast.ts";
 import { HttpError, api, rawUrl } from "./github.ts";
 import { merge3 } from "./merge.ts";
-import { docId } from "./repoService.ts";
+import { change, fileUrl } from "./repoService.ts";
 
 export type { AgentMark, Anchor, Base, ConflictMark, RLDoc, RefUpdate, Status } from "../doc/session.ts";
 export class DocReset extends Error {}
@@ -20,9 +22,9 @@ export const snapshotHeads = async (_repo: string, _branch: string, _fresh?: boo
 export const prefetchTexts = async (_repo: string, _sha: string, _paths: string[]) => {};
 export const forgetCopy = async (_repo: string, _branch: string, _path: string) => {};
 export const syncCopy = async (repo: string, _branch: string, path: string, _snapshot?: string, _head?: string, _isOpen?: () => boolean): Promise<string> =>
-  iconOf((await api<File>(`file?doc=${encodeURIComponent(docId(repo, path))}`)).text);
+  iconOf((await api<File>(fileUrl(repo, path))).text);
 
-type File = { text: string; sha: string };
+type File = { text: string; sha: string; committed: boolean };
 
 export class Session {
   status: Status = { saving: false, dirty: false, commit: "", people: [], online: true, baseHead: "" };
@@ -32,7 +34,8 @@ export class Session {
   flushEdits: () => void = () => {};
 
   #text = "";
-  #base = ""; // the file as last read or saved
+  #base = ""; // the file as last read or written
+  #committed = true; // the file is as in git, and that commit is on GitHub
   #sha = "";
   #listeners = new Set<() => void>();
   #anchors = new Map<string, { from: number; to: number }>();
@@ -46,7 +49,7 @@ export class Session {
   };
 
   #removed = false;
-  // repoName: "vault/<id>" (bb/repoService.ts); path: the file in it. The other arguments are the real Session's.
+  // repoName: the checkout's GitHub name (bb/repoService.ts); path: the file in it.
   constructor(
     readonly repoName: string,
     _nodeId: string,
@@ -56,31 +59,31 @@ export class Session {
     _user: unknown,
   ) {}
 
-  get #id() {
-    return docId(this.repoName, this.path);
-  }
   get #url() {
-    return `file?doc=${encodeURIComponent(this.#id)}`;
+    return fileUrl(this.repoName, this.path);
   }
   get doc(): RLDoc {
     return { text: this.#text };
   }
+  // text only this browser has: not written to the file yet
   get unkept() {
-    return this.status.dirty;
+    return this.#text !== this.#base;
   }
 
   // create: the file is new (the sidebar's "New file", a duplicate) and starts with this text
   async open(create?: string, _draftOf?: string) {
-    const f = create === undefined ? await api<File>(this.#url) : { text: create, ...(await api<{ sha: string }>("file", { method: "PUT", json: { doc: this.#id, text: create, sha: "" } })) };
+    const f = create === undefined ? await api<File>(this.#url) : { text: create, committed: false, ...(await api<{ sha: string }>("file", { method: "PUT", json: { repo: this.repoName, path: this.path, text: create, sha: "" } })) };
     this.#text = this.#base = f.text;
     this.#sha = f.sha;
+    this.#committed = f.committed;
+    this.status.dirty = !f.committed;
     this.#pollTimer = window.setInterval(() => !document.hidden && void this.poll(), 3000);
   }
 
   close() {
     clearInterval(this.#pollTimer);
     clearTimeout(this.#saveTimer);
-    void this.save();
+    void this.keep();
   }
 
   // The editor's text changed (sync.ts). text: the new text when the edit was made here; null when it's one of ours
@@ -97,10 +100,10 @@ export class Session {
     for (const f of this.#listeners) f();
   }
   #dirty() {
-    this.status.dirty = this.#text !== this.#base;
+    this.status.dirty = this.unkept || !this.#committed;
     this.onStatus();
     clearTimeout(this.#saveTimer);
-    if (this.status.dirty && this.canWrite) this.#saveTimer = window.setTimeout(() => void this.save(), 800);
+    if (this.unkept && this.canWrite) this.#saveTimer = window.setTimeout(() => void this.keep(), 800);
   }
 
   // Someone else's copy of the file: merged with what's unsaved here, and into the editor.
@@ -109,6 +112,7 @@ export class Session {
     if (m.conflict) toast(`${this.path.split("/").pop()} was changed by someone else in the same place you were editing. Your version was kept.`);
     this.#base = theirs.text;
     this.#sha = theirs.sha;
+    this.#committed = theirs.committed ?? false;
     const changed = m.text !== this.#text;
     this.#text = m.text;
     if (changed) this.#emit();
@@ -119,8 +123,9 @@ export class Session {
     return (this.#queue = this.#queue.then(async () => {
       try {
         if (this.#removed) return;
-        const f = await api<File | { same: true }>(`${this.#url}&sha=${this.#sha}`);
+        const f = await api<File | { same: true; committed: boolean }>(`${this.#url}&sha=${this.#sha}`);
         if ("text" in f) this.#take(f);
+        else if (f.committed !== this.#committed) (this.#committed = f.committed), this.#dirty();
         this.status.online = true;
       } catch (e) {
         this.status.online = false;
@@ -129,35 +134,51 @@ export class Session {
     }));
   }
 
-  keep() {
-    return this.save();
-  }
-  save(_note?: string): Promise<void> {
+  // The text written to the file (not committed): a write refused because the file moved on merges that copy in and
+  // goes again.
+  keep(): Promise<void> {
     clearTimeout(this.#saveTimer);
-    return (this.#queue = this.#queue.then(async () => {
-      this.flushEdits();
-      // a save refused because the file moved on merges that copy in and goes again
-      for (let attempt = 0; attempt < 3 && this.canWrite && !this.#removed && this.#text !== this.#base; attempt++) {
-        const sent = this.#text;
-        this.status.saving = true;
-        this.onStatus();
-        try {
-          const { sha } = await api<{ sha: string }>("file", { method: "PUT", json: { doc: this.#id, text: sent, sha: this.#sha } });
-          this.#base = sent;
-          this.#sha = sha;
-          this.status.error = undefined;
-        } catch (e) {
-          const newer = (e as { body?: Partial<File> }).body;
-          if (e instanceof HttpError && e.status === 409 && typeof newer?.text === "string" && typeof newer.sha === "string") this.#take(newer as File);
-          else {
-            this.status.error = e instanceof Error ? e.message : String(e);
-            break;
-          }
-        } finally {
-          this.status.saving = false;
+    return (this.#queue = this.#queue.then(() => this.#write()));
+  }
+  async #write() {
+    this.flushEdits();
+    for (let attempt = 0; attempt < 3 && this.canWrite && !this.#removed && this.unkept; attempt++) {
+      const sent = this.#text;
+      try {
+        const { sha } = await api<{ sha: string }>("file", { method: "PUT", json: { repo: this.repoName, path: this.path, text: sent, sha: this.#sha } });
+        this.#base = sent;
+        this.#sha = sha;
+        this.#committed = false;
+        this.status.error = undefined;
+      } catch (e) {
+        const newer = (e as { body?: Partial<File> }).body;
+        if (e instanceof HttpError && e.status === 409 && typeof newer?.text === "string" && typeof newer.sha === "string") this.#take({ committed: false, ...newer } as File);
+        else {
+          this.status.error = e instanceof Error ? e.message : String(e);
+          break;
         }
       }
-      this.#dirty();
+    }
+    this.#dirty();
+  }
+  // Save: the file committed, the note its title, and pushed.
+  save(note?: string): Promise<void> {
+    clearTimeout(this.#saveTimer);
+    return (this.#queue = this.#queue.then(async () => {
+      await this.#write();
+      if (!this.canWrite || this.#removed || this.status.error || this.#committed) return;
+      this.status.saving = true;
+      this.onStatus();
+      try {
+        await api("commit", { method: "POST", json: { repo: this.repoName, paths: [this.path], message: note ?? "" } });
+        this.#committed = true;
+        this.status.error = undefined;
+      } catch (e) {
+        this.status.error = e instanceof Error ? e.message : String(e);
+      } finally {
+        this.status.saving = false;
+        this.#dirty();
+      }
     }));
   }
 
@@ -173,10 +194,10 @@ export class Session {
 
   // The open file moved (to) or deleted, with the rest of a folder's when it's one of them (also.plan: repoStore).
   async remove(to?: string, also?: { plan: (parent: string) => Promise<{ tree: object[] }>; message: string }) {
-    await this.save();
+    await this.keep();
     if (this.status.error) throw new Error(this.status.error);
-    const more = also ? (await also.plan("")).tree : [];
-    await api("change", { method: "POST", json: { vault: this.#id.slice(0, this.#id.indexOf("/")), ops: [{ from: this.path, to: to ?? null }, ...more] } });
+    const more = also ? ((await also.plan("")).tree as { from: string; to: string | null; copy: boolean }[]) : [];
+    await change(this.repoName, [{ from: this.path, to: to ?? null, copy: false }, ...more], also?.message ?? (to ? `Move ${this.path} to ${to} in Red Letter` : `Delete ${this.path} in Red Letter`));
     this.#removed = true;
     clearInterval(this.#pollTimer);
   }
@@ -185,7 +206,7 @@ export class Session {
   imageUrl(src: string): Promise<string | null> {
     if (/^(https?:|data:|blob:)/.test(src)) return Promise.resolve(src);
     const path = decodeURIComponent(new URL(src, `x://x/${this.path.split("/").map(encodeURIComponent).join("/")}`).pathname.slice(1));
-    return Promise.resolve(rawUrl(docId(this.repoName, path)));
+    return Promise.resolve(rawUrl(this.repoName, path));
   }
   addImage(_file: globalThis.File): Promise<string | null> {
     toast("Pasting pictures isn't supported in bb yet. Put the file in the vault and link it.");

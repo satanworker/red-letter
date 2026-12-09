@@ -4,7 +4,6 @@
 import { plain } from "../comments/inline.ts";
 import { doc, editorView } from "../doc/docStore.ts";
 import { cellSelection } from "../doc/tables.ts";
-import { docId } from "./repoService.ts";
 
 export const addToChat: (() => void) | null =
   parent === window
@@ -13,5 +12,5 @@ export const addToChat: (() => void) | null =
         const v = editorView(), s = doc.session;
         const sel = v && (v.state.field(cellSelection) ?? v.state.selection.main);
         const quote = v && sel ? plain(v.state.sliceDoc(sel.from, sel.to)).text.trim() : "";
-        if (s && quote) parent.postMessage({ type: "red-letter:chat", doc: docId(s.repoName, s.path), quote }, location.origin);
+        if (s && quote) parent.postMessage({ type: "red-letter:chat", doc: `${s.repoName}/${s.path}`, quote }, location.origin);
       };

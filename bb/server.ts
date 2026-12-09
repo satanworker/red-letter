@@ -1,24 +1,28 @@
-// bb-plugin-red-letter — Red Letter's editor and comments on the Markdown files of bb's Docs vaults.
-// The app is web/ built by web/build-bb.ts into ./web; this serves it (framed by app.tsx) and gives it the files:
-// read, save if nobody saved since, the list of docs, who is asking and who can be mentioned. Vaults on the server's
-// own disk only; one on another host isn't listed.
+// bb-plugin-red-letter — Red Letter on the Markdown files of git checkouts on the bb server: the company docs repo
+// (cloned into the plugin's own folder) and every bb project that is a GitHub checkout.
+// The app is web/ built by web/build-bb.ts into ./web; this serves it (framed by app.tsx) and gives it the files.
+// Typing is written to the file at once, so agents working in the checkout see it; Save commits the doc and pushes
+// it as imp (`imp git`, github.com/ValantisLabs/imp), the way imp's own runs push.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Context } from "hono";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { copyFile, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 type User = { login: string; avatar_url: string; id: number };
-type Vault = { id: string; name?: string; rootPath: string; hostId: string | null };
+// name: "owner/repo" as on GitHub; root: its checkout here; remote: where a missing checkout is cloned from
+export type Repo = { name: string; title: string; root: string; remote?: string };
+type Git = (cwd: string, args: string[]) => Promise<string>;
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "web");
 const types: Record<string, string> = {
   ".js": "text/javascript",
   ".css": "text/css",
+  ".json": "application/json",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -29,56 +33,99 @@ const types: Record<string, string> = {
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Red Letter</title><link rel="icon" href="data:,"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@300;400;500&display=swap"><link rel="stylesheet" href="main.css"></head><body><div id="app"></div><script type="module" src="main.js"></script></body></html>`;
 
 const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
+const run = promisify(execFile);
+const exec = (file: string, pre: string[]): Git => async (cwd, args) =>
+  (await run(file, [...pre, ...args], { cwd, maxBuffer: 64 << 20 }).catch((e: { stderr?: string; message: string }) => Promise.reject(new Error((e.stderr || e.message).trim().split("\n").slice(0, 3).join(" ").slice(0, 400))))).stdout;
 // The agent's name on its comments, and the one to mention to address it.
 export const AGENT = "imp";
 // A comment's author is "@login" with GitHub's characters (web/src/comments/inline.ts): the Tailscale login up to its
 // "@" ("satanworker@github" is that GitHub user, so the avatar is theirs too).
 export const loginOf = (tailscale: string) => tailscale.split("@")[0]!.replace(/[^A-Za-z0-9-]/g, "-") || "someone";
+// "git@github.com:Owner/Repo.git", "https://github.com/Owner/Repo" -> "Owner/Repo"
+export const githubName = (remote: string | null | undefined) => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(remote ?? "")?.[1] ?? null;
 
-export type Options = { vaults?: () => Promise<Vault[]> };
+// git: reads and local changes; asImp: what reaches GitHub or makes a commit, as imp.
+export type Options = { repos?: () => Promise<Repo[]>; git?: Git; asImp?: Git };
 
 export default function plugin(bb: BbPluginApi, options: Options = {}) {
-  // bb's Docs plugin owns the vaults; its CLI is the way to ask for them.
-  const vaults =
-    options.vaults ??
-    (async () => {
-      const { stdout } = await promisify(execFile)(process.env.BB_CLI ?? "bb", ["docs", "vaults", "--json"]);
-      return JSON.parse(stdout) as Vault[];
-    });
-  // asked once per few seconds, not per request: the CLI takes a quarter of a second, and opening a doc is a dozen requests
-  let listed: { at: number; vaults: Promise<Vault[]> } | undefined;
-  const local = async () => {
-    if (!listed || Date.now() - listed.at > 5000) listed = { at: Date.now(), vaults: vaults() };
-    return (await listed.vaults.catch((e) => ((listed = undefined), Promise.reject(e)))).filter((v) => !v.hostId);
-  };
+  const git = options.git ?? exec("git", []);
+  const asImp = options.asImp ?? exec("imp", ["git"]);
+  const settings = bb.settings.define({
+    companyRepo: { type: "string", label: "Company docs repository (owner/repo on GitHub)", default: "ValantisLabs/valantis-company" },
+  });
 
-  // "<vault>/<path>" -> the file, or null: an unknown vault, a path that leaves it (.. or a symlink), a kind of file
+  // The company repo first, then bb's projects that are GitHub checkouts on this machine.
+  const find =
+    options.repos ??
+    (async () => {
+      const { companyRepo } = await settings.get();
+      const out: Repo[] = [];
+      for (const p of await bb.sdk.projects.list()) {
+        const name = githubName(p.gitRemoteUrl);
+        const root = p.sources.find((s) => s.type === "local_path" && existsSync(join(s.path, ".git")))?.path;
+        if (name && root && !out.some((r) => r.name === name)) out.push({ name, title: p.name, root });
+      }
+      if (/^[\w.-]+\/[\w.-]+$/.test(companyRepo) && !out.some((r) => r.name === companyRepo)) {
+        out.unshift({ name: companyRepo, title: "Company docs", root: join(bb.storage.experimental_directory(), "repos", ...companyRepo.split("/")), remote: `https://github.com/${companyRepo}.git` });
+      }
+      return out;
+    });
+  // asked once per few seconds, not per request: opening a doc is a dozen requests
+  let listed: { at: number; repos: Promise<Repo[]> } | undefined;
+  const repos = () => {
+    if (!listed || Date.now() - listed.at > 5000) listed = { at: Date.now(), repos: find() };
+    return listed.repos.catch((e) => ((listed = undefined), Promise.reject(e)));
+  };
+  // One git change at a time per checkout.
+  const queues = new Map<string, Promise<unknown>>();
+  const queued = <T>(root: string, job: () => Promise<T>): Promise<T> => {
+    const next = (queues.get(root) ?? Promise.resolve()).then(job, job);
+    queues.set(root, next.catch(() => {}));
+    return next;
+  };
+  // The repo's checkout, cloned first if it's the company repo and isn't here yet.
+  async function checkout(name: string | undefined): Promise<Repo | null> {
+    const repo = (await repos()).find((r) => r.name.toLowerCase() === name?.toLowerCase());
+    if (!repo) return null;
+    if (!existsSync(join(repo.root, ".git"))) {
+      if (!repo.remote) return null;
+      await queued(repo.root, async () => {
+        if (existsSync(join(repo.root, ".git"))) return;
+        await mkdir(dirname(repo.root), { recursive: true });
+        await asImp(dirname(repo.root), ["clone", repo.remote!, repo.root]);
+      });
+    }
+    return repo;
+  }
+
+  // The file at `path` of a repo, or null: an unknown repo, a path that leaves it (.. or a symlink), a kind of file
   // this doesn't serve.
-  async function fileOf(doc: string | undefined, kinds: string[]): Promise<string | null> {
-    const slash = doc?.indexOf("/") ?? -1;
-    if (!doc || slash < 1 || !kinds.includes(extname(doc).toLowerCase())) return null;
-    const vault = (await local()).find((v) => v.id === doc.slice(0, slash));
-    if (!vault) return null;
+  async function fileOf(repo: Repo | null, path: string | undefined, kinds: string[]): Promise<string | null> {
+    if (!repo || !path || !kinds.includes(extname(path).toLowerCase())) return null;
     try {
-      const root = await realpath(vault.rootPath);
-      const file = await realpath(join(root, doc.slice(slash + 1)));
-      return file.startsWith(root + sep) ? file : null;
+      const root = await realpath(repo.root);
+      const file = await realpath(join(root, path));
+      return file.startsWith(root + sep) && !file.startsWith(join(root, ".git") + sep) ? file : null;
     } catch {
       return null; // not there
     }
   }
-
   // The same for a file that may not exist yet (a new doc, where one is moved to): its nearest existing folder has to
-  // be inside the vault. No dot-names: they're hidden from the list (and .trash is ours).
-  async function placeOf(vaultId: string, path: string): Promise<string | null> {
-    const vault = (await local()).find((v) => v.id === vaultId);
+  // be inside the checkout. No dot-names: they're hidden from the list (and .git is not ours to write).
+  async function placeOf(repo: Repo, path: string): Promise<string | null> {
     const parts = path.split("/");
-    if (!vault || extname(path).toLowerCase() !== ".md" || parts.some((p) => !p || p.startsWith(".")) || normalize(path) !== parts.join(sep)) return null;
-    const root = await realpath(vault.rootPath);
+    if (extname(path).toLowerCase() !== ".md" || parts.some((p) => !p || p.startsWith(".")) || normalize(path) !== parts.join(sep)) return null;
+    const root = await realpath(repo.root);
     let dir = dirname(join(root, path));
     while (!existsSync(dir)) dir = dirname(dir);
     const real = await realpath(dir);
     return real === root || real.startsWith(root + sep) ? join(root, path) : null;
+  }
+  // Nothing of the doc is left to save: the file is as committed, and the commit is on GitHub.
+  async function committed(repo: Repo, path: string): Promise<boolean> {
+    if ((await git(repo.root, ["status", "--porcelain", "--", path])).trim()) return false;
+    const ahead = await git(repo.root, ["rev-list", "--max-count=1", "@{upstream}..HEAD", "--", path]).catch(() => "unpushed");
+    return !ahead.trim();
   }
 
   bb.http.route("GET", "/app", (c) => c.html(page));
@@ -119,39 +166,44 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     return c.json([...logins].map((login): User => ({ login, avatar_url: "", id: 0 })));
   });
 
-  bb.http.route("GET", "/files", async (c) => {
-    const docs: string[] = [];
-    for (const v of await local()) {
-      const names = await readdir(v.rootPath, { recursive: true }).catch(() => []);
-      for (const name of names.sort()) {
-        const path = name.split(sep).join("/");
-        if (path.endsWith(".md") && !path.split("/").some((part) => part.startsWith("."))) docs.push(`${v.id}/${path}`);
-      }
-    }
-    return c.json({ docs: docs.slice(0, 5000), vaults: (await local()).map((v) => ({ id: v.id, name: v.name ?? v.id })) });
+  bb.http.route("GET", "/repos", async (c) => c.json((await repos()).map((r) => ({ name: r.name, title: r.title }))));
+
+  // A repo's Markdown files as git sees them (tracked, or new and not ignored), and the branch checked out.
+  bb.http.route("GET", "/docs", async (c) => {
+    const repo = await checkout(c.req.query("repo")).catch((e: Error) => e);
+    if (repo instanceof Error) return c.json({ error: `Couldn't clone ${c.req.query("repo")} as imp: ${repo.message}` }, 502);
+    if (!repo) return c.json({ error: "No such repository." }, 404);
+    const names = (await git(repo.root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"])).split("\0");
+    const docs = names.filter((p) => p && !p.split("/").some((part) => part.startsWith(".")) && existsSync(join(repo.root, p))).sort();
+    const branch = (await git(repo.root, ["branch", "--show-current"])).trim() || "main";
+    return c.json({ docs: docs.slice(0, 5000), branch });
   });
 
   // sha: the copy the asker has; the same one isn't sent again.
   bb.http.route("GET", "/file", async (c) => {
-    const file = await fileOf(c.req.query("doc"), [".md"]);
-    if (!file) return c.json({ error: "No such document." }, 404);
+    const repo = await checkout(c.req.query("repo")).catch(() => null);
+    const path = c.req.query("path") ?? "";
+    const file = await fileOf(repo, path, [".md"]);
+    if (!repo || !file) return c.json({ error: "No such document." }, 404);
     const text = await readFile(file, "utf8");
-    return c.json(sha(text) === c.req.query("sha") ? { same: true } : { text, sha: sha(text) });
+    const saved = await committed(repo, path);
+    return c.json(sha(text) === c.req.query("sha") ? { same: true, committed: saved } : { text, sha: sha(text), committed: saved });
   });
 
-  // Saves only over the copy the editor started from (sha); otherwise answers 409 with the file as it is now, for the
-  // editor to merge (web/src/bb/session.ts).
+  // Writes only over the copy the editor started from (sha); otherwise answers 409 with the file as it is now, for the
+  // editor to merge (web/src/bb/session.ts). sha "": a new doc, made only where there is none.
   bb.http.route("PUT", "/file", async (c) => {
-    const input = (await c.req.json().catch(() => null)) as { doc?: unknown; text?: unknown; sha?: unknown } | null;
-    if (typeof input?.doc !== "string" || typeof input.text !== "string" || typeof input.sha !== "string" || input.text.length > 5_000_000) {
-      return c.json({ error: "A save needs doc, text (up to 5 MB) and sha." }, 400);
+    const input = (await c.req.json().catch(() => null)) as { repo?: unknown; path?: unknown; text?: unknown; sha?: unknown } | null;
+    if (typeof input?.repo !== "string" || typeof input.path !== "string" || typeof input.text !== "string" || typeof input.sha !== "string" || input.text.length > 5_000_000) {
+      return c.json({ error: "A save needs repo, path, text (up to 5 MB) and sha." }, 400);
     }
-    const file = await fileOf(input.doc, [".md"]);
+    const repo = await checkout(input.repo).catch(() => null);
+    if (!repo) return c.json({ error: "No such repository." }, 404);
+    const file = await fileOf(repo, input.path, [".md"]);
     if (!file) {
-      // sha "": a new doc, made only where there is none
-      const slash = input.doc.indexOf("/");
-      const place = input.sha === "" && slash > 0 ? await placeOf(input.doc.slice(0, slash), input.doc.slice(slash + 1)) : null;
-      if (!place || existsSync(place)) return c.json({ error: "No such document." }, 404);
+      const place = input.sha === "" ? await placeOf(repo, input.path) : null;
+      if (!place) return c.json({ error: "No such document." }, 404);
+      if (existsSync(place)) return c.json({ error: "No such document." }, 409);
       await mkdir(dirname(place), { recursive: true });
       await writeFile(place, input.text, { flag: "wx" });
       return c.json({ sha: sha(input.text) });
@@ -165,34 +217,65 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     return c.json({ sha: sha(input.text) });
   });
 
-  // Docs moved, copied or deleted (to: null) in one vault: the file tree's rename, drag, duplicate and delete. All of
-  // them are checked before any is done. A deleted doc goes to the vault's .trash folder, not away: there is no git
-  // history here to bring it back from.
+  // Docs moved, copied or deleted (to: null) in one repo: the file tree's rename, drag, duplicate and delete. All of
+  // them are checked before any is done. Nothing is committed here; git has the deleted file until the commit.
   bb.http.route("POST", "/change", async (c) => {
-    const input = (await c.req.json().catch(() => null)) as { vault?: unknown; ops?: unknown } | null;
+    const input = (await c.req.json().catch(() => null)) as { repo?: unknown; ops?: unknown } | null;
     const ops = Array.isArray(input?.ops) ? (input.ops as { from?: unknown; to?: unknown; copy?: unknown }[]) : [];
-    if (typeof input?.vault !== "string" || !ops.length || ops.length > 2000) return c.json({ error: "A change needs a vault and ops." }, 400);
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const todo: { from: string; to: string; copy: boolean }[] = [];
+    const repo = typeof input?.repo === "string" ? await checkout(input.repo).catch(() => null) : null;
+    if (!repo || !ops.length || ops.length > 2000) return c.json({ error: "A change needs a repo and ops." }, 400);
+    const todo: { from: string; to: string | null; copy: boolean }[] = [];
     for (const op of ops) {
       if (typeof op?.from !== "string" || (op.to !== null && typeof op.to !== "string")) return c.json({ error: "An op needs from and to." }, 400);
-      const from = await fileOf(`${input.vault}/${op.from}`, [".md"]);
-      if (!from) return c.json({ error: `${op.from} isn't in the vault any more.` }, 404);
-      const to = op.to === null ? join(await realpath((await local()).find((v) => v.id === input.vault)!.rootPath), ".trash", stamp, op.from) : await placeOf(input.vault, op.to);
-      if (!to) return c.json({ error: `${String(op.to)} isn't a place in the vault.` }, 400);
-      if (existsSync(to)) return c.json({ error: `${String(op.to)} already exists.` }, 409);
+      const from = await fileOf(repo, op.from, [".md"]);
+      if (!from) return c.json({ error: `${op.from} isn't in the repository any more.` }, 404);
+      const to = op.to === null ? null : await placeOf(repo, op.to);
+      if (op.to !== null && !to) return c.json({ error: `${op.to} isn't a place in the repository.` }, 400);
+      if (to && existsSync(to)) return c.json({ error: `${String(op.to)} already exists.` }, 409);
       todo.push({ from, to, copy: op.copy === true });
     }
-    for (const { from, to, copy } of todo) {
-      await mkdir(dirname(to), { recursive: true });
-      await (copy ? copyFile(from, to) : rename(from, to));
+    await queued(repo.root, async () => {
+      for (const { from, to, copy } of todo) {
+        if (to) await mkdir(dirname(to), { recursive: true });
+        // a deleted doc that git never had goes to the plugin's trash, not away
+        if (!to) {
+          const kept = join(bb.storage.experimental_directory(), "trash", new Date().toISOString().replace(/[:.]/g, "-"), repo.name, from.slice((await realpath(repo.root)).length + 1));
+          await mkdir(dirname(kept), { recursive: true });
+          await rename(from, kept).catch(async () => (await copyFile(from, kept), await unlink(from))); // another disk
+        } else await (copy ? copyFile(from, to) : rename(from, to));
+      }
+    });
+    return c.json({ ok: true });
+  });
+
+  // Save: one commit of these paths (as they are in the checkout, deletions included) by imp, pushed. Nothing else in
+  // the checkout is committed, whatever is staged. A push the branch refuses leaves the commit here; the next Save
+  // tries again.
+  bb.http.route("POST", "/commit", async (c) => {
+    const input = (await c.req.json().catch(() => null)) as { repo?: unknown; paths?: unknown; message?: unknown } | null;
+    const paths = Array.isArray(input?.paths) ? input.paths.filter((p): p is string => typeof p === "string" && extname(p).toLowerCase() === ".md" && !p.startsWith("-") && !p.split("/").includes("..")) : [];
+    const repo = typeof input?.repo === "string" ? await checkout(input.repo).catch(() => null) : null;
+    if (!repo || !paths.length || paths.length > 2000) return c.json({ error: "A commit needs a repo and paths." }, 400);
+    const title = (typeof input?.message === "string" && input.message.trim().slice(0, 200)) || `Edit ${paths[0]!.split("/").pop()} in Red Letter`;
+    try {
+      await queued(repo.root, async () => {
+        await git(repo.root, ["add", "--all", "--", ...paths]);
+        if ((await git(repo.root, ["status", "--porcelain", "--", ...paths])).trim()) {
+          await asImp(repo.root, ["commit", "--quiet", "--only", "-m", `${title}\n\nSaved by @${me(c).login} in Red Letter (bb).`, "--", ...paths]);
+        }
+        // someone else's commits first, if the branch is on GitHub already
+        if (await git(repo.root, ["rev-parse", "--verify", "--quiet", "@{upstream}"]).then(() => true, () => false)) await asImp(repo.root, ["pull", "--quiet", "--rebase", "--autostash"]);
+        await asImp(repo.root, ["push", "--quiet", "--set-upstream", "origin", "HEAD"]);
+      });
+    } catch (e) {
+      return c.json({ error: `Couldn't push as imp: ${e instanceof Error ? e.message : String(e)}` }, 502);
     }
     return c.json({ ok: true });
   });
 
   // A picture linked from a doc. sandbox: an SVG opened by its own URL can't run script as bb.
   bb.http.route("GET", "/raw", async (c) => {
-    const file = await fileOf(c.req.query("doc"), [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]);
+    const file = await fileOf(await checkout(c.req.query("repo")).catch(() => null), c.req.query("path"), [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]);
     if (!file) return c.json({ error: "No such picture." }, 404);
     return new Response(await readFile(file), {
       headers: { "content-type": types[extname(file).toLowerCase()]!, "content-security-policy": "sandbox", "x-content-type-options": "nosniff" },

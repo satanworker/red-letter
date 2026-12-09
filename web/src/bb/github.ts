@@ -18,7 +18,7 @@ export async function api<T>(path: string, init?: { method: string; json: unknow
   if (!r.ok) throw Object.assign(new HttpError(r.status, (body as { error?: string } | null)?.error ?? `HTTP ${r.status}`), { body });
   return body as T;
 }
-export const rawUrl = (doc: string) => new URL(`raw?doc=${encodeURIComponent(doc)}`, BASE).href;
+export const rawUrl = (repo: string, path: string) => new URL(`raw?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`, BASE).href;
 
 // bb has already let the user in; who they are comes from the plugin (their Tailscale login).
 export const token = async (): Promise<string | null> => "bb";

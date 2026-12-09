@@ -5,16 +5,17 @@ import "../app.css";
 import { leavingWithUnsaved, startComment } from "../doc/docStore.ts";
 import { keysOf } from "../palette/keys.ts";
 import { Screen } from "./Screen.tsx";
-import { start } from "./repoStore.ts";
+import { start, toggleFiles, togglePanel } from "./repoStore.ts";
 
 render(() => <Screen />, document.getElementById("app")!);
 void start();
 addEventListener(
   "keydown",
   (e) => {
-    if (keysOf(e) !== "Mod-Alt-m") return;
+    const run = { "Mod-Alt-m": startComment, "Mod-\\": toggleFiles, "Mod-Shift-\\": togglePanel }[keysOf(e)];
+    if (!run) return;
     e.preventDefault();
-    startComment();
+    run();
   },
   { capture: true },
 );

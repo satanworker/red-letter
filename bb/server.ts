@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 type User = { login: string; avatar_url: string; id: number };
-type Vault = { id: string; rootPath: string; hostId: string | null };
+type Vault = { id: string; name?: string; rootPath: string; hostId: string | null };
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "web");
 const types: Record<string, string> = {
@@ -106,7 +106,7 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
         if (path.endsWith(".md") && !path.split("/").some((part) => part.startsWith("."))) docs.push(`${v.id}/${path}`);
       }
     }
-    return c.json({ docs: docs.slice(0, 5000) });
+    return c.json({ docs: docs.slice(0, 5000), vaults: (await local()).map((v) => ({ id: v.id, name: v.name ?? v.id })) });
   });
 
   // sha: the copy the asker has; the same one isn't sent again.

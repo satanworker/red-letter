@@ -11,6 +11,9 @@ import { HttpError, api, type User } from "./github.ts";
 const [state, set] = createStore({
   user: null as User | null,
   docs: [] as string[],
+  vaults: [] as { id: string; name: string }[],
+  filesHidden: localStorage.getItem("rl_files") === "hidden" || innerWidth < 900,
+  panelHidden: localStorage.getItem("rl_panel") === "hidden",
   path: "", // the open doc's id
   message: "",
   branch: "",
@@ -38,8 +41,8 @@ export async function openDoc(id: string) {
 
 export async function start() {
   try {
-    const [user, files] = await Promise.all([api<User>("whoami"), api<{ docs: string[] }>("files")]);
-    set({ user, docs: files.docs });
+    const [user, files] = await Promise.all([api<User>("whoami"), api<{ docs: string[]; vaults: { id: string; name: string }[] }>("files")]);
+    set({ user, docs: files.docs, vaults: files.vaults });
   } catch (e) {
     return set("message", e instanceof HttpError ? e.message : errorText(e));
   }
@@ -80,5 +83,14 @@ export const addToChat =
         if (quote) parent.postMessage({ type: "red-letter:chat", doc: state.path, quote }, location.origin);
       };
 
-export const showPanel = () => {};
+export function toggleFiles() {
+  set("filesHidden", (h) => !h);
+  localStorage.setItem("rl_files", state.filesHidden ? "hidden" : "shown");
+}
+export function togglePanel() {
+  set("panelHidden", (h) => !h);
+  localStorage.setItem("rl_panel", state.panelHidden ? "hidden" : "shown");
+}
+// a comment clicked in the text: its card has to be in sight
+export const showPanel = () => state.panelHidden && togglePanel();
 export const ensurePullRequest = () => Promise.reject(new Error("No pull requests in bb"));

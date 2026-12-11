@@ -1,7 +1,8 @@
 // bb-plugin-red-letter — Red Letter on the Markdown files of git checkouts on the bb server: the company docs repo
 // (cloned into the plugin's own folder) and every bb project that is a GitHub checkout.
 // The app is web/ built by web/build-bb.ts into ./web; this serves it (framed by app.tsx) and gives it the files.
-// Typing is written to the file at once, so agents working in the checkout see it; Save commits the doc and pushes
+// Typing is synced live between browsers and written to the file within a moment (live.ts), so agents working in the
+// checkout see it; Save commits the doc and pushes
 // it as imp (`imp git`, github.com/ValantisLabs/imp), the way imp's own runs push.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Context } from "hono";
@@ -9,13 +10,15 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { copyFile, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, extname, join, normalize, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { liveDocs, type Peer } from "./live.ts";
 
 type User = { login: string; avatar_url: string; id: number };
 // name: "owner/repo" as on GitHub; root: its checkout here; remote: where a missing checkout is cloned from
-export type Repo = { name: string; title: string; root: string; remote?: string };
+// projectId: the bb project it is, if any
+export type Repo = { name: string; title: string; root: string; remote?: string; projectId?: string };
 type Git = (cwd: string, args: string[]) => Promise<string>;
 
 const web = join(dirname(fileURLToPath(import.meta.url)), "web");
@@ -29,6 +32,7 @@ const types: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
   ".webp": "image/webp",
+  ".wasm": "application/wasm",
 };
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Red Letter</title><link rel="icon" href="data:,"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@300;400;500&display=swap"><link rel="stylesheet" href="main.css"></head><body><div id="app"></div><script type="module" src="main.js"></script></body></html>`;
 
@@ -63,12 +67,13 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
       for (const p of await bb.sdk.projects.list()) {
         const name = githubName(p.gitRemoteUrl);
         const root = p.sources.find((s) => s.type === "local_path" && existsSync(join(s.path, ".git")))?.path;
-        if (name && root && !out.some((r) => r.name === name)) out.push({ name, title: p.name, root });
+        if (name && root && !out.some((r) => r.name === name)) out.push({ name, title: p.name, root, projectId: p.id });
       }
       if (/^[\w.-]+\/[\w.-]+$/.test(companyRepo) && !out.some((r) => r.name === companyRepo)) {
-        out.unshift({ name: companyRepo, title: "Company docs", root: join(bb.storage.experimental_directory(), "repos", ...companyRepo.split("/")), remote: `https://github.com/${companyRepo}.git` });
+        out.push({ name: companyRepo, title: "Company docs", root: join(bb.storage.experimental_directory(), "repos", ...companyRepo.split("/")), remote: `https://github.com/${companyRepo}.git` });
       }
-      return out;
+      // the company repo first, also when it is a bb project too: the app opens on it (web/src/bb/main.tsx)
+      return out.sort((a, b) => Number(b.name.toLowerCase() === companyRepo.toLowerCase()) - Number(a.name.toLowerCase() === companyRepo.toLowerCase()));
     });
   // asked once per few seconds, not per request: opening a doc is a dozen requests
   let listed: { at: number; repos: Promise<Repo[]> } | undefined;
@@ -140,11 +145,12 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     bb.http.route("GET", `/${name}`, (c) => (c.req.header("if-none-match") === etag ? new Response(null, { status: 304, headers }) : new Response(body, { headers })));
   }
 
-  const me = (c: Context): User => {
-    // Tailscale Serve names the user; bb opened on the server itself has none.
-    const login = c.req.header("tailscale-user-login");
-    return { login: login ? loginOf(login) : "local", avatar_url: c.req.header("tailscale-user-profile-pic") ?? "", id: 0 };
+  // Tailscale Serve names the user; bb opened on the server itself has none.
+  const who = (header: (name: string) => string | null | undefined): User => {
+    const login = header("tailscale-user-login");
+    return { login: login ? loginOf(login) : "local", avatar_url: header("tailscale-user-profile-pic") ?? "", id: 0 };
   };
+  const me = (c: Context) => who((n) => c.req.header(n));
   bb.http.route("GET", "/whoami", (c) => c.json(me(c)));
 
   // Who "@" offers: the agent, whoever asks, and the teammates the People plugin has seen on threads, if it's installed.
@@ -164,6 +170,32 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     }
     logins.delete("local");
     return c.json([...logins].map((login): User => ({ login, avatar_url: "", id: 0 })));
+  });
+
+  // An open doc, live: ?repo=&path=. 4404: no such doc; 4000: it was moved or deleted (live.ts).
+  const live = liveDocs(join(bb.storage.experimental_directory(), "live"), (m) => bb.log.warn(m));
+  bb.http.experimental_websocket("/live", (ctx) => {
+    let peer: Peer | null = null, closed = false;
+    return {
+      async onOpen(socket) {
+        const repo = await checkout(ctx.url.searchParams.get("repo") ?? undefined).catch(() => null);
+        const path = ctx.url.searchParams.get("path") ?? "";
+        const file = await fileOf(repo, path, [".md"]);
+        if (!repo || !file) return socket.close(4404, "No such document.");
+        try {
+          peer = await live.join(file, socket, who((n) => ctx.headers.get(n)).login, () => committed(repo, path).catch(() => false));
+        } catch (e) {
+          bb.log.warn(`live ${path}: ${String(e)}`);
+          return socket.close(4500, "Couldn't open the document.");
+        }
+        if (closed) live.leave(peer);
+      },
+      onMessage: (_socket, data) => void (peer && live.receive(peer, data)),
+      onClose: () => {
+        closed = true;
+        if (peer) live.leave(peer);
+      },
+    };
   });
 
   bb.http.route("GET", "/repos", async (c) => c.json((await repos()).map((r) => ({ name: r.name, title: r.title }))));
@@ -234,6 +266,7 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
       if (to && existsSync(to)) return c.json({ error: `${String(op.to)} already exists.` }, 409);
       todo.push({ from, to, copy: op.copy === true });
     }
+    for (const { from, copy } of todo) if (!copy) await live.forget(from);
     await queued(repo.root, async () => {
       for (const { from, to, copy } of todo) {
         if (to) await mkdir(dirname(to), { recursive: true });
@@ -257,7 +290,9 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     const repo = typeof input?.repo === "string" ? await checkout(input.repo).catch(() => null) : null;
     if (!repo || !paths.length || paths.length > 2000) return c.json({ error: "A commit needs a repo and paths." }, 400);
     const title = (typeof input?.message === "string" && input.message.trim().slice(0, 200)) || `Edit ${paths[0]!.split("/").pop()} in Red Letter`;
+    const files = (await Promise.all(paths.map((p) => fileOf(repo, p, [".md"])))).filter((f): f is string => !!f);
     try {
+      for (const f of files) await live.flush(f);
       await queued(repo.root, async () => {
         await git(repo.root, ["add", "--all", "--", ...paths]);
         if ((await git(repo.root, ["status", "--porcelain", "--", ...paths])).trim()) {
@@ -270,7 +305,27 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     } catch (e) {
       return c.json({ error: `Couldn't push as imp: ${e instanceof Error ? e.message : String(e)}` }, 502);
     }
+    for (const f of files) live.committed(f);
     return c.json({ ok: true });
+  });
+
+  // The doc a file bb is opening is (app.tsx's file opener), or null: an absolute path in one of the repos' checkouts
+  // here, a path in a bb environment's folder, or a path in the bb project that is one. Other files keep bb's preview.
+  bb.http.route("GET", "/locate", async (c) => {
+    const path = c.req.query("path") ?? "", projectId = c.req.query("projectId"), environmentId = c.req.query("environmentId");
+    if (extname(path).toLowerCase() !== ".md") return c.json({ doc: null });
+    const abs = isAbsolute(path) ? path : environmentId ? await (async () => bb.sdk.environments.get({ environmentId }))().then((e) => (e.path ? join(e.path, path) : null), () => null) : null;
+    const real = abs ? await realpath(abs).catch(() => normalize(abs)) : null;
+    for (const repo of await repos()) {
+      let rel: string | null = null;
+      if (real) {
+        const root = await realpath(repo.root).catch(() => repo.root);
+        if (real.startsWith(root + sep)) rel = real.slice(root.length + 1).split(sep).join("/");
+      } else if (projectId && projectId === repo.projectId) rel = normalize(path).split(sep).join("/");
+      const file = rel && !rel.startsWith("..") ? await fileOf(repo, rel, [".md"]) : null;
+      if (file) return c.json({ doc: `${repo.name}/${rel}` });
+    }
+    return c.json({ doc: null });
   });
 
   // A picture linked from a doc. sandbox: an SVG opened by its own URL can't run script as bb.

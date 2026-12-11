@@ -2,6 +2,12 @@
 
 How Red Letter got built, newest first. Live at [diff.satanworker.com](https://diff.satanworker.com); the design and current status are in [docs/DESIGN.md](docs/DESIGN.md).
 
+## 2026-12-10: Live co-editing in bb
+
+- **Everyone on a doc in bb types into the same text, character by character** (`bb/live.ts`): the plugin server holds the file's Automerge doc and syncs it with each browser over a WebSocket, as the hub does for the site. Before, each browser wrote the whole file after a pause in typing and read it every 3 s; two people in the same paragraph got "your version was kept".
+- **Agents still read and write the file.** The server writes the doc's text to it within a quarter second of a change, also while typing goes on, and an agent's write is applied where the file last was, so it merges with whatever was typed meanwhile.
+- **Editing indicators:** each other person's caret, with their name, and their selection, in a colour of their own; their avatars in the header as on the site.
+
 ## 2026-12-09: Red Letter as a bb plugin
 
 - **`bb/`: the app on git checkouts of the bb server**, installed with `bb plugin install`: the company docs repo and every bb project that is a GitHub checkout. It is the same app, built a second time (`web/build-bb.ts`) with only its services swapped (`web/src/bb/`): `github.ts`, `repoService.ts`, `pulls.ts`, `session.ts` and `sync.ts` read and write the checkout's files through the plugin's routes instead of GitHub, Automerge and the hub. The screens and stores are untouched, so the file tree, tabs, palette, outline and comments are the site's. Typing is written to the file at once (what someone else wrote meanwhile, an agent answering a comment, is merged into the open editor); **Save commits the file and pushes it as imp** (`imp git`).

@@ -12,5 +12,7 @@ export const addToChat: (() => void) | null =
         const v = editorView(), s = doc.session;
         const sel = v && (v.state.field(cellSelection) ?? v.state.selection.main);
         const quote = v && sel ? plain(v.state.sliceDoc(sel.from, sel.to)).text.trim() : "";
-        if (s && quote) parent.postMessage({ type: "red-letter:chat", doc: `${s.repoName}/${s.path}`, quote }, location.origin);
+        if (!s || !quote || !v || !sel) return;
+        parent.postMessage({ type: "red-letter:chat", doc: `${s.repoName}/${s.path}`, quote }, location.origin);
+        v.dispatch({ selection: { anchor: sel.to } }); // quoted: the selection and its buttons go, as after "Add a comment"
       };

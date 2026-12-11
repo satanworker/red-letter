@@ -122,7 +122,7 @@ Where both sides touched the same words, the merge can interleave (`pheople`, `G
 
 Live at `diff.satanworker.com`; code in `web/` and `server/`; run/deploy notes in `README.md`. Verified end to end with two tabs and a git-pushing "agent" on the `demo` branch of this repo.
 
-Also runs as a bb plugin (`bb/`, 2026-12-09): the same editor and in-file comments on a bb Docs vault's files, without the CRDT, git or pull requests (`bb/README.md`).
+Also runs as a bb plugin (`bb/`, 2026-12-09): the same editor and in-file comments on the files of git checkouts on the bb server, without pull requests (`bb/README.md`). Since 2026-12-10 it is live too: the plugin server holds each open file's Automerge doc and syncs it with every browser on it over a WebSocket (`bb/live.ts`, in place of the hub), writes its text to the file within ~250 ms, and takes in what agents write to the file as an edit at the heads where the file last was, so it merges with typing character by character. Others' carets and selections show with their names. No conflict marks for agent edits there yet.
 
 Done:
 - **Sign-in, two options** (tokens only in the browser; the hub exchanges codes and stores nothing):

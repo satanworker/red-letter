@@ -1,15 +1,15 @@
-// In place of ../doc/session.ts in the bb plugin's build: one Markdown file of a git checkout on the bb server, read
-// and written through the plugin's routes. No CRDT: the editor's text is written to the file a moment after typing
-// stops (kept, as the real Session keeps unsaved text in a snapshot), the file is read again every few seconds, and
-// what someone else wrote meanwhile (a teammate, an agent replying to a comment) is merged in (merge.ts). Save is the
-// real one's: a commit of the file with the note as its title, pushed, here by imp. Same surface as the real Session,
-// as far as the stores, Editor and sync use it.
-import type { ChangeDesc } from "@codemirror/state";
+// In place of ../doc/session.ts in the bb plugin's build: one Markdown file of a git checkout on the bb server, edited
+// live. The plugin server holds the file's Automerge doc (bb/live.ts); this browser holds a copy and the two keep each
+// other up to date with Automerge's sync protocol over one WebSocket, so everyone on the file types into the same text
+// character by character. The server writes the text to the file a moment after it changes (agents read it there) and
+// takes in what they write. Save is the real one's: a commit of the file with the note as its title, pushed by imp.
+// Same surface as the real Session, as far as the stores, Editor and sync use it.
+import * as A from "@automerge/automerge";
+import { Repo, type DocHandle } from "@automerge/automerge-repo";
 import type { Anchor, RLDoc, Status } from "../doc/session.ts";
 import { iconOf } from "../doc/docSelectors.ts";
 import { toast } from "../toast.ts";
-import { HttpError, api, rawUrl } from "./github.ts";
-import { merge3 } from "./merge.ts";
+import { HttpError, api, rawUrl, wsUrl } from "./github.ts";
 import { change, fileUrl } from "./repoService.ts";
 
 export type { AgentMark, Anchor, Base, ConflictMark, RLDoc, RefUpdate, Status } from "../doc/session.ts";
@@ -22,33 +22,41 @@ export const snapshotHeads = async (_repo: string, _branch: string, _fresh?: boo
 export const prefetchTexts = async (_repo: string, _sha: string, _paths: string[]) => {};
 export const forgetCopy = async (_repo: string, _branch: string, _path: string) => {};
 export const syncCopy = async (repo: string, _branch: string, path: string, _snapshot?: string, _head?: string, _isOpen?: () => boolean): Promise<string> =>
-  iconOf((await api<File>(fileUrl(repo, path))).text);
+  iconOf((await api<{ text: string }>(fileUrl(repo, path))).text);
 
-type File = { text: string; sha: string; committed: boolean };
+// Someone else's selection on the file, as Automerge cursors (Session.anchor's); back: the caret is at `from`.
+export type Caret = { login: string; from: string; to: string; back: boolean };
+type Msg = { type: string; id?: string; peer?: string; login?: string; committed?: boolean; value?: boolean; people?: { peer: string; login: string }[]; from?: string; to?: string; back?: boolean };
+
+let repo: Repo | undefined; // made on first use: Automerge's wasm isn't loaded at module load (main.tsx)
+const frame = (kind: number, body: Uint8Array) => {
+  const out = new Uint8Array(1 + body.length);
+  out[0] = kind;
+  out.set(body, 1);
+  return out;
+};
 
 export class Session {
-  status: Status = { saving: false, dirty: false, commit: "", people: [], online: true, baseHead: "" };
+  handle!: DocHandle<RLDoc>;
+  // offline until the server answers
+  status: Status = { saving: false, dirty: false, commit: "", people: [], online: false, baseHead: "" };
   onStatus: () => void = () => {};
   synced: Promise<void> = Promise.resolve();
   log: (...a: unknown[]) => void = (...a) => console.log("[rl]", ...a);
   flushEdits: () => void = () => {};
+  // others on the file: peer -> where they are (sync.ts draws them)
+  carets = new Map<string, Caret>();
+  onCarets: () => void = () => {};
 
-  #text = "";
-  #base = ""; // the file as last read or written
-  #committed = true; // the file is as in git, and that commit is on GitHub
-  #sha = "";
-  #listeners = new Set<() => void>();
-  #anchors = new Map<string, { from: number; to: number }>();
-  #saveTimer: number | undefined;
-  #pollTimer: number | undefined;
-  #queue: Promise<void> = Promise.resolve();
-  // what docStore and sync use of an Automerge handle: change events
-  handle = {
-    on: (_: "change", f: () => void) => void this.#listeners.add(f),
-    off: (_: "change", f: () => void) => void this.#listeners.delete(f),
-  };
+  #ws?: WebSocket;
+  #docId = ""; // the server's doc: another one (it lost its copy) has another history, which mustn't merge into this
+  #peer = "";
+  #sync = A.initSyncState();
+  #serverHeads: A.Heads = [];
+  #committed = true;
+  #closed = false;
+  #flushes = new Map<string, () => void>();
 
-  #removed = false;
   // repoName: the checkout's GitHub name (bb/repoService.ts); path: the file in it.
   constructor(
     readonly repoName: string,
@@ -59,157 +67,196 @@ export class Session {
     _user: unknown,
   ) {}
 
-  get #url() {
-    return fileUrl(this.repoName, this.path);
+  get doc(): A.Doc<RLDoc> {
+    this.flushEdits();
+    return this.handle.doc()!;
   }
-  get doc(): RLDoc {
-    return { text: this.#text };
+  get docId() {
+    return this.#docId;
   }
-  // text only this browser has: not written to the file yet
+  // typing the server hasn't got yet
   get unkept() {
-    return this.#text !== this.#base;
+    return !this.handle || !A.equals(A.getHeads(this.handle.doc()!), this.#serverHeads);
   }
 
   // create: the file is new (the sidebar's "New file", a duplicate) and starts with this text
   async open(create?: string, _draftOf?: string) {
-    const f = create === undefined ? await api<File>(this.#url) : { text: create, committed: false, ...(await api<{ sha: string }>("file", { method: "PUT", json: { repo: this.repoName, path: this.path, text: create, sha: "" } })) };
-    this.#text = this.#base = f.text;
-    this.#sha = f.sha;
-    this.#committed = f.committed;
-    this.status.dirty = !f.committed;
-    this.#pollTimer = window.setInterval(() => !document.hidden && void this.poll(), 3000);
+    if (create !== undefined) await api("file", { method: "PUT", json: { repo: this.repoName, path: this.path, text: create, sha: "" } });
+    await new Promise<void>((resolve, reject) => this.#connect(resolve, reject));
+  }
+
+  #connect(opened?: () => void, failed?: (e: Error) => void) {
+    const ws = (this.#ws = new WebSocket(wsUrl(fileUrl(this.repoName, this.path).replace(/^file/, "live"))));
+    ws.binaryType = "arraybuffer";
+    ws.onmessage = (ev) => {
+      if (this.#ws !== ws) return;
+      if (typeof ev.data === "string") return this.#control(JSON.parse(ev.data) as Msg);
+      const data = new Uint8Array(ev.data as ArrayBuffer), body = data.subarray(1);
+      if (data[0] === 0) {
+        // the whole doc, on joining: the first time it's this copy; after a reconnect, whatever the server got meanwhile
+        if (!this.handle) this.handle = (repo ??= new Repo({ network: [] })).import<RLDoc>(body);
+        else this.handle.update((d) => A.merge(d, A.load<RLDoc>(body)));
+        this.#sync = A.initSyncState();
+        this.#serverHeads = A.getHeads(A.load<RLDoc>(body));
+        if (opened) {
+          this.handle.on("change", () => this.#send());
+          opened();
+          opened = failed = undefined;
+        }
+        this.#send();
+        this.#sendCaret();
+      } else if (data[0] === 1 && this.handle) {
+        this.#serverHeads = A.decodeSyncMessage(body).heads;
+        this.handle.update((d) => {
+          const [doc, sync] = A.receiveSyncMessage(d, this.#sync, body);
+          this.#sync = sync;
+          return doc;
+        });
+        this.#send();
+      }
+    };
+    ws.onclose = (ev) => {
+      if (this.#ws !== ws) return;
+      this.#ws = undefined;
+      failed?.(new HttpError(ev.code === 4404 ? 404 : 502, ev.reason || "Couldn't reach the Red Letter plugin."));
+      if (!opened) {
+        this.status.online = false;
+        this.status.people = [];
+        this.carets.clear();
+        this.onCarets();
+        this.onStatus();
+      }
+      // 4000: moved or deleted (the app follows it); 4xxx: nothing a retry fixes
+      if (!this.#closed && !opened && ev.code < 4000) setTimeout(() => !this.#closed && this.#connect(), 1000 + Math.random() * 2000);
+    };
+  }
+
+  #control(m: Msg) {
+    if (m.type === "hello") {
+      if (this.#docId && m.id !== this.#docId) {
+        // shortcut: the server lost its copy of the doc while this page had it; the text here stays, unsynced, until a reload
+        this.#closed = true;
+        this.#ws?.close();
+        this.#ws = undefined;
+        this.status.error = "This doc was reset on the server. Copy anything you typed in the last moments, then reload.";
+      }
+      this.#docId = m.id!;
+      this.#peer = m.peer!;
+      this.#committed = m.committed !== false;
+      this.status.online = true;
+    } else if (m.type === "people") {
+      const here = new Set(m.people!.map((p) => p.peer));
+      this.status.people = m.people!.filter((p) => p.peer !== this.#peer).map((p) => p.login);
+      for (const id of this.carets.keys()) if (!here.has(id)) this.carets.delete(id);
+      this.onCarets();
+    } else if (m.type === "cursor") {
+      this.carets.set(m.peer!, { login: m.login!, from: m.from!, to: m.to!, back: m.back === true });
+      this.onCarets();
+      return;
+    } else if (m.type === "committed") this.#committed = m.value === true;
+    else if (m.type === "flushed") return this.#flushes.get(m.id!)?.();
+    this.status.dirty = !this.#committed;
+    this.onStatus();
+  }
+
+  #send() {
+    if (this.#ws?.readyState !== WebSocket.OPEN || !this.handle) return;
+    const [sync, msg] = A.generateSyncMessage(this.handle.doc()!, this.#sync);
+    this.#sync = sync;
+    if (msg) this.#ws.send(frame(1, msg));
+  }
+
+  // This browser's selection, for the others (sync.ts calls it as it moves).
+  #caret: { from: number; to: number; back: boolean } | null = null;
+  setCaret(from: number, to: number, back: boolean) {
+    this.#caret = { from, to, back };
+    this.#sendCaret();
+  }
+  #sendCaret() {
+    if (!this.#caret || this.#ws?.readyState !== WebSocket.OPEN) return;
+    const len = this.doc.text.length;
+    const a = this.anchor(Math.min(this.#caret.from, len), Math.min(this.#caret.to, len));
+    this.#ws.send(JSON.stringify({ type: "cursor", ...a, back: this.#caret.back }));
   }
 
   close() {
-    clearInterval(this.#pollTimer);
-    clearTimeout(this.#saveTimer);
-    void this.keep();
+    this.#closed = true;
+    this.onStatus = this.onCarets = () => {};
+    this.#ws?.close(1000);
   }
 
-  // The editor's text changed (sync.ts). text: the new text when the edit was made here; null when it's one of ours
-  // (a merge) on its way into the editor.
-  edited(changes: ChangeDesc, text: string | null) {
-    for (const [id, a] of this.#anchors) this.#anchors.set(id, { from: changes.mapPos(a.from, 1), to: Math.max(changes.mapPos(a.from, 1), changes.mapPos(a.to, -1)) });
-    if (text === null || text === this.#text) return;
-    this.#text = text;
-    this.#dirty();
-    this.#emit();
+  poll(_fresh?: boolean): Promise<void> {
+    return Promise.resolve();
   }
 
-  #emit() {
-    for (const f of this.#listeners) f();
-  }
-  #dirty() {
-    this.status.dirty = this.unkept || !this.#committed;
-    this.onStatus();
-    clearTimeout(this.#saveTimer);
-    if (this.unkept && this.canWrite) this.#saveTimer = window.setTimeout(() => void this.keep(), 800);
-  }
-
-  // Someone else's copy of the file: merged with what's unsaved here, and into the editor.
-  #take(theirs: File) {
-    const m = merge3(this.#base, this.#text, theirs.text);
-    if (m.conflict) toast(`${this.path.split("/").pop()} was changed by someone else in the same place you were editing. Your version was kept.`);
-    this.#base = theirs.text;
-    this.#sha = theirs.sha;
-    this.#committed = theirs.committed ?? false;
-    const changed = m.text !== this.#text;
-    this.#text = m.text;
-    if (changed) this.#emit();
-    this.#dirty();
-  }
-
-  poll(): Promise<void> {
-    return (this.#queue = this.#queue.then(async () => {
-      try {
-        if (this.#removed) return;
-        const f = await api<File | { same: true; committed: boolean }>(`${this.#url}&sha=${this.#sha}`);
-        if ("text" in f) this.#take(f);
-        else if (f.committed !== this.#committed) (this.#committed = f.committed), this.#dirty();
-        this.status.online = true;
-      } catch (e) {
-        this.status.online = false;
-        this.log("reading the file:", String(e));
-      }
-    }));
-  }
-
-  // The text written to the file (not committed): a write refused because the file moved on merges that copy in and
-  // goes again.
+  // Resolves once the server has written this browser's typing to the file (or couldn't be asked).
   keep(): Promise<void> {
-    clearTimeout(this.#saveTimer);
-    return (this.#queue = this.#queue.then(() => this.#write()));
-  }
-  async #write() {
-    this.flushEdits();
-    for (let attempt = 0; attempt < 3 && this.canWrite && !this.#removed && this.unkept; attempt++) {
-      const sent = this.#text;
-      try {
-        const { sha } = await api<{ sha: string }>("file", { method: "PUT", json: { repo: this.repoName, path: this.path, text: sent, sha: this.#sha } });
-        this.#base = sent;
-        this.#sha = sha;
-        this.#committed = false;
-        this.status.error = undefined;
-      } catch (e) {
-        const newer = (e as { body?: Partial<File> }).body;
-        if (e instanceof HttpError && e.status === 409 && typeof newer?.text === "string" && typeof newer.sha === "string") this.#take({ committed: false, ...newer } as File);
-        else {
-          this.status.error = e instanceof Error ? e.message : String(e);
-          break;
-        }
-      }
-    }
-    this.#dirty();
-  }
-  // Save: the file committed, the note its title, and pushed.
-  save(note?: string): Promise<void> {
-    clearTimeout(this.#saveTimer);
-    return (this.#queue = this.#queue.then(async () => {
-      await this.#write();
-      if (!this.canWrite || this.#removed || this.status.error || this.#committed) return;
-      this.status.saving = true;
-      this.onStatus();
-      try {
-        await api("commit", { method: "POST", json: { repo: this.repoName, paths: [this.path], message: note ?? "" } });
-        this.#committed = true;
-        this.status.error = undefined;
-      } catch (e) {
-        this.status.error = e instanceof Error ? e.message : String(e);
-      } finally {
-        this.status.saving = false;
-        this.#dirty();
-      }
-    }));
+    if (!this.handle || this.#ws?.readyState !== WebSocket.OPEN) return Promise.resolve();
+    const id = crypto.randomUUID();
+    this.#send();
+    this.#ws.send(JSON.stringify({ type: "flush", id, heads: A.getHeads(this.doc) }));
+    return new Promise<void>((done) => {
+      const timer = setTimeout(() => (this.#flushes.delete(id), done()), 10_000);
+      this.#flushes.set(id, () => (clearTimeout(timer), this.#flushes.delete(id), done()));
+    });
   }
 
-  // A range that follows edits: the editor's changes move it along (edited).
+  // Save: the file committed, the note its title, and pushed.
+  async save(note?: string): Promise<void> {
+    if (!this.canWrite) return;
+    await this.keep();
+    if (this.unkept) {
+      this.status.error = "Not connected to the Red Letter plugin: your latest typing isn't on the server yet.";
+      return this.onStatus();
+    }
+    if (this.#committed) return;
+    this.status.saving = true;
+    this.onStatus();
+    try {
+      await api("commit", { method: "POST", json: { repo: this.repoName, paths: [this.path], message: note ?? "" } });
+      this.#committed = true;
+      this.status.error = undefined;
+    } catch (e) {
+      this.status.error = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.status.saving = false;
+      this.status.dirty = !this.#committed;
+      this.onStatus();
+    }
+  }
+
+  // ---- anchors (as the real Session's) ----
   anchor(from: number, to: number): Anchor {
-    const id = String(this.#anchors.size);
-    this.#anchors.set(id, { from, to });
-    return { from: id, to: id };
+    const d = this.doc;
+    const at = (i: number) => A.getCursor(d, ["text"], i >= d.text.length ? "end" : i);
+    return { from: at(from), to: to > from ? A.getCursor(d, ["text"], to - 1, "before") : at(from) };
   }
   resolve(a: Anchor): { from: number; to: number } | null {
-    return this.#anchors.get(a.from) ?? null;
+    try {
+      const from = A.getCursorPosition(this.doc, ["text"], a.from);
+      const to = A.getCursorPosition(this.doc, ["text"], a.to) + (a.to.startsWith("-") ? 1 : 0);
+      return { from, to: Math.max(from, to) };
+    } catch {
+      return null; // a cursor this copy doesn't have yet
+    }
   }
 
   // The open file moved (to) or deleted, with the rest of a folder's when it's one of them (also.plan: repoStore).
   async remove(to?: string, also?: { plan: (parent: string) => Promise<{ tree: object[] }>; message: string }) {
     await this.keep();
-    if (this.status.error) throw new Error(this.status.error);
     const more = also ? ((await also.plan("")).tree as { from: string; to: string | null; copy: boolean }[]) : [];
     await change(this.repoName, [{ from: this.path, to: to ?? null, copy: false }, ...more], also?.message ?? (to ? `Move ${this.path} to ${to} in Red Letter` : `Delete ${this.path} in Red Letter`));
-    this.#removed = true;
-    clearInterval(this.#pollTimer);
+    this.close();
   }
 
-  // A picture next to the doc is read from the vault; pasting one isn't supported here.
+  // A picture next to the doc is read from the checkout; pasting one isn't supported here.
   imageUrl(src: string): Promise<string | null> {
     if (/^(https?:|data:|blob:)/.test(src)) return Promise.resolve(src);
     const path = decodeURIComponent(new URL(src, `x://x/${this.path.split("/").map(encodeURIComponent).join("/")}`).pathname.slice(1));
     return Promise.resolve(rawUrl(this.repoName, path));
   }
   addImage(_file: globalThis.File): Promise<string | null> {
-    toast("Pasting pictures isn't supported in bb yet. Put the file in the vault and link it.");
+    toast("Pasting pictures isn't supported in bb yet. Put the file in the repository and link it.");
     return Promise.resolve(null);
   }
 }

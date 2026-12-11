@@ -5,7 +5,8 @@
   "description": "Red Letter's Markdown editor and margin comments on the files of bb's Docs vaults.",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types server.test.ts"
+    "test": "node --test --experimental-strip-types server.test.ts",
+    "e2e": "node e2e.mjs"
   },
   "engines": {
     "bb": ">=0.48",
@@ -15,7 +16,10 @@
     "name": "Red Letter",
     "description": "Red Letter's Markdown editor and margin comments on the files of bb's Docs vaults. Comments live in the file, so agents read and answer them.",
     "branding": {
-      "icon": "MessageSquare"
+      "icon": "./icons/red-letter.svg",
+      "experimental_icons": {
+        "logo": "./icons/red-letter.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",
@@ -31,6 +35,10 @@
     "better-sqlite3": "^12.0.0",
     "cron-parser": "^5.6.2",
     "hono": "^4.13.16",
+    "playwright-core": "^1.65.2",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "@automerge/automerge": "3.5.0"
   }
 }

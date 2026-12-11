@@ -7,6 +7,7 @@ import { comments, commentsShown, targetPr } from "../comments/commentsStore.ts"
 import { FileSidebar } from "../repo/FileSidebar.tsx";
 import { activeTab, closeTab, navigateTo, newUrl, repo, sameTab, startCreate, tabUrl, toggleFiles, togglePanel, type Tab } from "../repo/repoStore.ts";
 import { Palette } from "../palette/Palette.tsx";
+import { GITHUB } from "../github.ts";
 import { Toasts } from "../Toasts.tsx";
 import { toast } from "../toast.ts";
 import { palette, togglePalette } from "../palette/paletteStore.ts";
@@ -134,22 +135,25 @@ export function EditorScreen() {
           <i class={count}>{openCount()}</i>
         </Show>
       </button>
-      <button
-        role="tab"
-        id="tab-history"
-        aria-selected={tab() === "history"}
-        aria-controls="panel"
-        tabindex={tab() === "history" ? 0 : -1}
-        title={marks().length ? "History: agent edits that collided with yours, to settle" : "History"}
-        class={tabClass(tab() === "history", "px-3")}
-        onClick={() => showTab("history")}
-      >
-        <HistoryIcon />
-        <Show when={tab() === "history"}>History</Show>
-        <Show when={marks().length}>
-          <i class={count}>{marks().length}</i>
-        </Show>
-      </button>
+      {/* no history without git (the bb plugin) */}
+      <Show when={GITHUB}>
+        <button
+          role="tab"
+          id="tab-history"
+          aria-selected={tab() === "history"}
+          aria-controls="panel"
+          tabindex={tab() === "history" ? 0 : -1}
+          title={marks().length ? "History: agent edits that collided with yours, to settle" : "History"}
+          class={tabClass(tab() === "history", "px-3")}
+          onClick={() => showTab("history")}
+        >
+          <HistoryIcon />
+          <Show when={tab() === "history"}>History</Show>
+          <Show when={marks().length}>
+            <i class={count}>{marks().length}</i>
+          </Show>
+        </button>
+      </Show>
     </div>
   );
 
@@ -226,9 +230,11 @@ export function EditorScreen() {
               Start a draft
             </button>
           </Show>
-          <button class={textBtn} onClick={() => void share()}>
-            {copied() ? "Link copied" : "Share"}
-          </button>
+          <Show when={GITHUB}>
+            <button class={textBtn} onClick={() => void share()}>
+              {copied() ? "Link copied" : "Share"}
+            </button>
+          </Show>
           <Show when={onDoc() && doc.session}>{(s) => <PageMenu canWrite={s().canWrite} />}</Show>
           {/* Figma 187:1733: the comments panel's toggle at the far right, the files toggle's mirror */}
           <Show when={onDoc()}>

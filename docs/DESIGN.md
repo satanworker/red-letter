@@ -122,6 +122,8 @@ Where both sides touched the same words, the merge can interleave (`pheople`, `G
 
 Live at `diff.satanworker.com`; code in `web/` and `server/`; run/deploy notes in `README.md`. Verified end to end with two tabs and a git-pushing "agent" on the `demo` branch of this repo.
 
+Also runs as a bb plugin (`bb/`, 2026-12-09): the same editor and in-file comments on a bb Docs vault's files, without the CRDT, git or pull requests (`bb/README.md`).
+
 Done:
 - **Sign-in, two options** (tokens only in the browser; the hub exchanges codes and stores nothing):
   - Default "Continue with GitHub": OAuth App "Red Letter", `repo` scope, expiring tokens with refresh, nothing to install. Verified on localhost.

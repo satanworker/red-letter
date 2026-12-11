@@ -7,7 +7,7 @@ import { render } from "solid-js/web";
 import { comments, targetPr } from "../comments/commentsStore.ts";
 import type { Thread } from "../comments/inline.ts";
 import { createMentions } from "../comments/Mentions.tsx";
-import { keyLabel } from "../palette/commands.ts";
+import { keyLabel } from "../palette/keys.ts";
 import { AtIcon, TipArrow, btn } from "../ui.tsx";
 import { cancelComment, closeThread, commentable, doc, focusEditor, insertImages, isReading, openThread, setView, startComment, submitComment } from "./docStore.ts";
 import { commentMarks, commentParses } from "./commentMarks.ts";
@@ -15,6 +15,7 @@ import { headingField } from "./headings.ts";
 import { flashField } from "./flash.ts";
 import { keepPlace } from "./keepPlace.ts";
 import { openDocLink, showPanel } from "../repo/repoStore.ts";
+import { addToChat } from "./chat.ts";
 import { imageUrl } from "./images.ts";
 import { docLink } from "./links.ts";
 import { editorExtensions, readingMode, tasksWritable } from "./livePreview.ts";
@@ -100,6 +101,7 @@ function commentTooltip() {
   });
 }
 
+const pill = "group relative cursor-pointer rounded-xl bg-card px-5 py-2 font-sans text-[12px] leading-4 text-fg shadow-figma backdrop-blur-[2px]";
 function SelectionTip() {
   return (
     <>
@@ -109,17 +111,35 @@ function SelectionTip() {
           // Figma 129:1318 "Add a comment"; pushed (140:2587) shows a grey pill inset 3px. The press opens the box on
           // mousedown, so hover carries the pushed look. Keyboard: the shortcut in its title (Tab can't reach it: Esc,
           // which lets Tab out of the editor, drops the selection).
-          <button
-            title={`Add a comment (${keyLabel("Mod-Alt-m")})`}
-            class="group relative cursor-pointer rounded-xl bg-card px-5 py-2 font-sans text-[12px] leading-4 text-fg shadow-figma backdrop-blur-[2px]"
-            onMouseDown={(e) => {
-              e.preventDefault(); // keep the editor selection
-              startComment();
-            }}
-          >
-            <span class="absolute inset-[3px] hidden rounded-lg bg-rule group-hover:block" />
-            <span class="relative">Add a comment</span>
-          </button>
+          <div class="flex gap-1.5">
+            <button
+              title={`Add a comment (${keyLabel("Mod-Alt-m")})`}
+              class={pill}
+              onMouseDown={(e) => {
+                e.preventDefault(); // keep the editor selection
+                startComment();
+              }}
+            >
+              <span class="absolute inset-[3px] hidden rounded-lg bg-rule group-hover:block" />
+              <span class="relative">Add a comment</span>
+            </button>
+            {/* in bb (the plugin's build): the selection quoted into a chat with the agent; comments are for people */}
+            <Show when={addToChat}>
+              {(add) => (
+                <button
+                  title="Quote this in a bb chat"
+                  class={pill}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    add()();
+                  }}
+                >
+                  <span class="absolute inset-[3px] hidden rounded-lg bg-rule group-hover:block" />
+                  <span class="relative">Add to chat</span>
+                </button>
+              )}
+            </Show>
+          </div>
         }
       >
         <CommentBox />

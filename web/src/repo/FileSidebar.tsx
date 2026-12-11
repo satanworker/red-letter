@@ -14,7 +14,7 @@ import { selectIcon } from "../doc/docSelectors.ts";
 import { doc, editorState, focusEditor, toggleChanges } from "../doc/docStore.ts";
 import { ArrowDownIcon, ArrowUpIcon, Avatar, BranchBarIcon, DotsIcon, FileIcon, FindIcon, FolderIcon, MenuRule, NewFileIcon, SearchIcon, badge, field, iconBtn, listKeys, menuCard, menuItem, placeMenu, pressed, rowHover } from "../ui.tsx";
 import { togglePalette } from "../palette/paletteStore.ts";
-import { encPath } from "../github.ts";
+import { GITHUB, encPath } from "../github.ts";
 import { isReviewBranch } from "./pulls.ts";
 import { blobUrl } from "./repoService.ts";
 import { selectFolders, selectMatches, selectMoveTarget, selectTree, type Dir } from "./repoSelectors.ts";
@@ -264,18 +264,20 @@ export function FileSidebar() {
             <span class="text-muted">{repo.docs.length} docs</span>
           </div>
           {/* Figma 184:1104: the branch's files, or the repo's open pull requests (pulls/PullsTree.tsx) */}
-          <div class="flex shrink-0 gap-2 px-3 py-1" role="tablist" aria-label="Sidebar">
-            {(["files", "pulls"] as const).map((v) => (
-              <button
-                role="tab"
-                aria-selected={pulls.view === v}
-                class={`h-7 cursor-pointer rounded-[14px] shadow-figma ${pulls.view === v ? "bg-card px-4 text-fg" : "border-[.4px] border-line bg-side px-3 text-muted hover:text-fg"}`}
-                onClick={() => showView(v)}
-              >
-                {v === "files" ? "Files" : `Pull request${pulls.list.length ? ` ${pulls.list.length}` : ""}`}
-              </button>
-            ))}
-          </div>
+          <Show when={GITHUB}>
+            <div class="flex shrink-0 gap-2 px-3 py-1" role="tablist" aria-label="Sidebar">
+              {(["files", "pulls"] as const).map((v) => (
+                <button
+                  role="tab"
+                  aria-selected={pulls.view === v}
+                  class={`h-7 cursor-pointer rounded-[14px] shadow-figma ${pulls.view === v ? "bg-card px-4 text-fg" : "border-[.4px] border-line bg-side px-3 text-muted hover:text-fg"}`}
+                  onClick={() => showView(v)}
+                >
+                  {v === "files" ? "Files" : `Pull request${pulls.list.length ? ` ${pulls.list.length}` : ""}`}
+                </button>
+              ))}
+            </div>
+          </Show>
           <Show when={pulls.view === "files"} fallback={<PullsTree />}>
           <div
             ref={lists}
@@ -347,7 +349,9 @@ export function FileSidebar() {
           </div>
           </Show>
         </div>
-        <BranchBar />
+        <Show when={GITHUB}>
+          <BranchBar />
+        </Show>
       </nav>
       <div
         ref={menu}

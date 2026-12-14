@@ -111,7 +111,8 @@ export function openDocLink(from: string, href: string): boolean {
 
 // A tab is a file, a pull request's description or "Create new". Every file tab is on the workspace's branch (VS
 // Code's checkout): switching branch switches them all, so two tabs never show one file from two branches. Per repo,
-// kept across reloads. Opening one that has a tab goes to it; otherwise it gets a new tab right after the open one.
+// kept across reloads. Opening a file that has a tab goes to it; otherwise the open file's tab becomes its tab, and
+// ⌘/Ctrl+click (or "Open in new tab") gives it one of its own, so tabs are the files someone chose to keep at hand.
 export type Tab = { path: string } | { pull: number } | { blank: true };
 export const tabUrl = (full: string, t: Tab) => ("pull" in t ? pullUrl(full, t.pull) : "blank" in t ? newUrl(full) : blobUrl(full, state.branch, t.path));
 export const pullUrl = (full: string, n: number) => `/${full}/pull/${n}`;
@@ -126,7 +127,7 @@ function setTabs(tabs: Tab[]) {
   set("tabs", tabs);
   localStorage.setItem(tabsKey(state.repo!.full_name), JSON.stringify(tabs));
 }
-// `t` among the tabs: where it is, or right after `from` (in its place with `replace`: leaving "Create new"), or last
+// `t` among the tabs: where it is, or right after `from` (in its place with `replace`), or last
 function withTab(tabs: Tab[], t: Tab, from: Tab | null, replace = false): Tab[] {
   if (tabs.some((x) => sameTab(x, t))) return tabs;
   const at = from ? tabs.findIndex((x) => sameTab(x, from)) : -1;
@@ -663,6 +664,8 @@ export async function openRoute(url: URL): Promise<void> {
     const full = info.full_name;
     // whatever opens from "Create new" takes its tab, like a browser's new tab page
     const replace = same && state.blank && rest[0] !== "new";
+    // and a file without a tab takes the open file's (a pull request's description keeps its own)
+    const inPlace = replace || (same && !state.pull);
     // "Create new" (Figma 180:411): the open doc stays, hidden, on the workspace's branch
     if (rest[0] === "new" && rest.length === 1) {
       const branch = same ? state.branch : info.default_branch;
@@ -722,7 +725,7 @@ export async function openRoute(url: URL): Promise<void> {
       }
       return;
     }
-    const tabs = withTab(kept, { path }, same ? activeTab() : null, replace);
+    const tabs = withTab(kept, { path }, same ? activeTab() : null, inPlace);
     set({ screen: "workspace", user, owner, name, repo: info, branch, docs, path, pull: 0, blank: false, message: "" });
     setTabs(path ? tabs : tabs.filter((t) => !("path" in t) || t.path));
     if (fresh) loadBranches(full, branch, stale);

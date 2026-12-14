@@ -1,5 +1,5 @@
 // Live co-editing for the open docs. The server holds each open file's Automerge doc and syncs it with every browser
-// on it (Automerge's sync protocol over the plugin's WebSocket, web/src/bb/session.ts), so typing merges character by
+// on it (Automerge's sync protocol over the plugin's WebSocket, web/src/syncEngine/bb.ts), so typing merges character by
 // character. A moment after the doc changes, its text is written to the file, so agents in the checkout read it; what
 // they write to the file is taken in as an edit made where the file last was, so it merges with typing meanwhile.
 // The doc is kept in the plugin's folder beside the heads its file was written at: a restart picks up the same history

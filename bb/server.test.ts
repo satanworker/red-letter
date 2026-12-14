@@ -130,7 +130,7 @@ test("live: two browsers' typing and an agent's write to the file merge characte
   const { bb, harness } = createFakePluginHost({ pluginId: "red-letter" });
   plugin(bb, { repos: async () => [{ name: "acme/docs", title: "Docs", root: dir }] });
 
-  // a browser as web/src/bb/session.ts is: the doc from the hello, then sync messages both ways
+  // a browser as web/src/syncEngine/bb.ts is: the doc from the hello, then sync messages both ways
   type Doc = { text: string };
   const browser = async (login: string) => {
     const ws = await harness.behavior.experimental_openWebSocket("/live?repo=acme%2Fdocs&path=q1.md", { headers: { "tailscale-user-login": `${login}@github` } });

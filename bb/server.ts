@@ -223,7 +223,7 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
   });
 
   // Writes only over the copy the editor started from (sha); otherwise answers 409 with the file as it is now, for the
-  // editor to merge (web/src/bb/session.ts). sha "": a new doc, made only where there is none.
+  // editor to merge (web/src/syncEngine/bb.ts). sha "": a new doc, made only where there is none.
   bb.http.route("PUT", "/file", async (c) => {
     const input = (await c.req.json().catch(() => null)) as { repo?: unknown; path?: unknown; text?: unknown; sha?: unknown } | null;
     if (typeof input?.repo !== "string" || typeof input.path !== "string" || typeof input.text !== "string" || typeof input.sha !== "string" || input.text.length > 5_000_000) {

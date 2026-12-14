@@ -17,7 +17,8 @@ import { ensurePullRequest } from "../repo/repoStore.ts";
 import { commentThreads, inCode } from "./commentMarks.ts";
 import { flash } from "./flash.ts";
 import { iconOf, selectIcon, type Heading } from "./docSelectors.ts";
-import { DocReset, Session, type Anchor, type Status } from "./session.ts";
+import { DocReset, type Anchor, type Session, type Status } from "../syncEngine/contract.ts";
+import { syncEngine } from "../syncEngine/index.ts";
 import { cellSelection, flashInTable, selectInTable } from "./tables.ts";
 import { pulls, refreshPulls, setReviewing } from "../pulls/pullsStore.ts";
 
@@ -135,7 +136,7 @@ export async function openFile(repo: RepoInfo, branch: string, path: string, use
   const push = repo.permissions?.push === true;
   const viaPr = push && (await branchProtected(repo.full_name, branch).catch(() => false));
   if (state.opening !== path) return true; // another file was picked meanwhile
-  const session = new Session(repo.full_name, repo.node_id, branch, path, push && !viaPr, user);
+  const session = new syncEngine.Session(repo.full_name, repo.node_id, branch, path, push && !viaPr, user);
   try {
     await session.open(create, draftOf);
   } catch (e) {
@@ -208,6 +209,7 @@ function release() {
   clearInterval(ticker);
   const s = state.session;
   if (s?.handle) noteIcon(s.path, iconOf(s.doc.text)); // the sidebar keeps an icon set or changed while it was open
+  s?.handle?.off("change", docChanged); // bb's Session reuses a doc's handle when it's opened again
   s?.close();
   clearComments();
   prOf = null;

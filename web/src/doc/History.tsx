@@ -6,7 +6,7 @@ import { For, Show, createMemo, type Accessor } from "solid-js";
 import { ago, btn, card, listKeys } from "../ui.tsx";
 import type { HistoryEntry } from "./docSelectors.ts";
 import { doc, jump, toggleCommit } from "./docStore.ts";
-import type { AgentMark, Session } from "./session.ts";
+import type { AgentMark, Session } from "../syncEngine/contract.ts";
 
 // Rows are keyed by sha, so focus in one survives the list changing (a conflict settled); they hold no input state.
 export function History(props: { session: Session; entries: Accessor<HistoryEntry[]> }) {

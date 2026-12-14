@@ -4,7 +4,7 @@
 import * as A from "@automerge/automerge";
 import { Repo, type DocHandle } from "@automerge/automerge-repo";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
-import type { RLDoc } from "./session.ts";
+import type { RLDoc } from "../syncEngine/contract.ts";
 import { AutomergeSync } from "./sync.ts";
 
 globalThis.requestAnimationFrame = () => 0; // flushes happen when the check says

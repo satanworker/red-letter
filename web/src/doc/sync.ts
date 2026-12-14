@@ -11,7 +11,7 @@ import * as A from "@automerge/automerge";
 import { decodeHeads, encodeHeads } from "@automerge/automerge-repo";
 import { Annotation, ChangeSet, type ChangeSpec, type EditorState, type TransactionSpec } from "@codemirror/state";
 import { ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import type { RLDoc, Session } from "./session.ts";
+import type { RLDoc, Session } from "../syncEngine/contract.ts";
 
 // transactions this plugin dispatches: the doc's own changes, not typing to record
 const fromDoc = Annotation.define<true>();

@@ -1,19 +1,16 @@
-// In place of ../doc/session.ts in the bb plugin's build: one Markdown file of a git checkout on the bb server, edited
-// live. The plugin server holds the file's Automerge doc (bb/live.ts); this browser holds a copy and the two keep each
-// other up to date with Automerge's sync protocol over one WebSocket, so everyone on the file types into the same text
-// character by character. The server writes the text to the file a moment after it changes (agents read it there) and
-// takes in what they write. Save is the real one's: a commit of the file with the note as its title, pushed by imp.
-// Same surface as the real Session, as far as the stores, Editor and sync use it.
+// The bb plugin's sync engine (contract.ts), in place of site.ts in its build: one Markdown file of a git checkout on
+// the bb server, edited live. The plugin server holds the file's Automerge doc (bb/live.ts); this browser holds a copy
+// and the two keep each other up to date with Automerge's sync protocol over one WebSocket, so everyone on the file
+// types into the same text character by character. The server writes the text to the file a moment after it changes
+// (agents read it there) and takes in what they write. Save is a commit of the file with the note as its title,
+// pushed by imp.
 import * as A from "@automerge/automerge";
 import { Repo, type DocHandle } from "@automerge/automerge-repo";
-import type { Anchor, RLDoc, Status } from "../doc/session.ts";
+import { HttpError, api, rawUrl, wsUrl } from "../bb/github.ts";
+import { change, fileUrl } from "../bb/repoService.ts";
 import { iconOf } from "../doc/docSelectors.ts";
 import { toast } from "../toast.ts";
-import { HttpError, api, rawUrl, wsUrl } from "./github.ts";
-import { change, fileUrl } from "./repoService.ts";
-
-export type { AgentMark, Anchor, Base, ConflictMark, RLDoc, RefUpdate, Status } from "../doc/session.ts";
-export class DocReset extends Error {}
+import { anchor, resolve, type Anchor, type RLDoc, type Session as Contract, type Status } from "./contract.ts";
 
 // What repoStore keeps in step with git for the docs that aren't open: nothing to keep here but the sidebar's icons.
 export const NO_SNAPSHOT = "";
@@ -29,6 +26,8 @@ export type Caret = { login: string; from: string; to: string; back: boolean };
 type Msg = { type: string; id?: string; peer?: string; login?: string; committed?: boolean; value?: boolean; people?: { peer: string; login: string }[]; from?: string; to?: string; back?: boolean };
 
 let repo: Repo | undefined; // made on first use: Automerge's wasm isn't loaded at module load (main.tsx)
+// The docs this page has had open, as they were left: going back to one shows it at once while its socket catches up.
+const copies = new Map<string, { handle: DocHandle<RLDoc>; id: string; heads: A.Heads; committed: boolean }>();
 const frame = (kind: number, body: Uint8Array) => {
   const out = new Uint8Array(1 + body.length);
   out[0] = kind;
@@ -36,7 +35,7 @@ const frame = (kind: number, body: Uint8Array) => {
   return out;
 };
 
-export class Session {
+export class Session implements Contract {
   handle!: DocHandle<RLDoc>;
   // offline until the server answers
   status: Status = { saving: false, dirty: false, commit: "", people: [], online: false, baseHead: "" };
@@ -56,6 +55,10 @@ export class Session {
   #committed = true;
   #closed = false;
   #flushes = new Map<string, () => void>();
+  #onChange = () => this.#send();
+  get #key() {
+    return `${this.repoName}\n${this.path}`;
+  }
 
   // repoName: the checkout's GitHub name (bb/repoService.ts); path: the file in it.
   constructor(
@@ -81,8 +84,15 @@ export class Session {
 
   // create: the file is new (the sidebar's "New file", a duplicate) and starts with this text
   async open(create?: string, _draftOf?: string) {
+    if (create !== undefined) copies.delete(this.#key);
     if (create !== undefined) await api("file", { method: "PUT", json: { repo: this.repoName, path: this.path, text: create, sha: "" } });
-    await new Promise<void>((resolve, reject) => this.#connect(resolve, reject));
+    const copy = copies.get(this.#key);
+    if (!copy) return new Promise<void>((resolve, reject) => this.#connect(resolve, reject));
+    // "offline" is for a socket that failed, not one still connecting
+    [this.handle, this.#docId, this.#serverHeads, this.#committed] = [copy.handle, copy.id, copy.heads, copy.committed];
+    Object.assign(this.status, { online: true, dirty: !copy.committed });
+    this.handle.on("change", this.#onChange);
+    this.#connect();
   }
 
   #connect(opened?: () => void, failed?: (e: Error) => void) {
@@ -99,7 +109,7 @@ export class Session {
         this.#sync = A.initSyncState();
         this.#serverHeads = A.getHeads(A.load<RLDoc>(body));
         if (opened) {
-          this.handle.on("change", () => this.#send());
+          this.handle.on("change", this.#onChange);
           opened();
           opened = failed = undefined;
         }
@@ -118,6 +128,7 @@ export class Session {
     ws.onclose = (ev) => {
       if (this.#ws !== ws) return;
       this.#ws = undefined;
+      if (ev.code >= 4000) copies.delete(this.#key); // moved, deleted, unreadable: no copy to come back to
       failed?.(new HttpError(ev.code === 4404 ? 404 : 502, ev.reason || "Couldn't reach the Red Letter plugin."));
       if (!opened) {
         this.status.online = false;
@@ -135,6 +146,7 @@ export class Session {
     if (m.type === "hello") {
       if (this.#docId && m.id !== this.#docId) {
         // shortcut: the server lost its copy of the doc while this page had it; the text here stays, unsynced, until a reload
+        copies.delete(this.#key);
         this.#closed = true;
         this.#ws?.close();
         this.#ws = undefined;
@@ -180,6 +192,10 @@ export class Session {
   }
 
   close() {
+    if (this.handle) {
+      this.handle.off("change", this.#onChange);
+      if (!this.#closed && this.#docId) copies.set(this.#key, { handle: this.handle, id: this.#docId, heads: this.#serverHeads, committed: this.#committed });
+    }
     this.#closed = true;
     this.onStatus = this.onCarets = () => {};
     this.#ws?.close(1000);
@@ -225,20 +241,20 @@ export class Session {
     }
   }
 
-  // ---- anchors (as the real Session's) ----
   anchor(from: number, to: number): Anchor {
-    const d = this.doc;
-    const at = (i: number) => A.getCursor(d, ["text"], i >= d.text.length ? "end" : i);
-    return { from: at(from), to: to > from ? A.getCursor(d, ["text"], to - 1, "before") : at(from) };
+    return anchor(this.doc, from, to);
   }
   resolve(a: Anchor): { from: number; to: number } | null {
-    try {
-      const from = A.getCursorPosition(this.doc, ["text"], a.from);
-      const to = A.getCursorPosition(this.doc, ["text"], a.to) + (a.to.startsWith("-") ? 1 : 0);
-      return { from, to: Math.max(from, to) };
-    } catch {
-      return null; // a cursor this copy doesn't have yet
-    }
+    return resolve(this.doc, a);
+  }
+
+  // The site's: an agent's conflict marks and drafts. bb has neither, and nothing on its screens leads here.
+  resolveConflict(_sha: string, _i: number, _text: string | null) {}
+  updateFromBase(): Promise<void> {
+    return Promise.reject(new HttpError(404, "Not available in bb"));
+  }
+  dropBranch(): Promise<void> {
+    return Promise.reject(new HttpError(404, "Not available in bb"));
   }
 
   // The open file moved (to) or deleted, with the rest of a folder's when it's one of them (also.plan: repoStore).
@@ -247,6 +263,7 @@ export class Session {
     const more = also ? ((await also.plan("")).tree as { from: string; to: string | null; copy: boolean }[]) : [];
     await change(this.repoName, [{ from: this.path, to: to ?? null, copy: false }, ...more], also?.message ?? (to ? `Move ${this.path} to ${to} in Red Letter` : `Delete ${this.path} in Red Letter`));
     this.close();
+    copies.delete(this.#key);
   }
 
   // A picture next to the doc is read from the checkout; pasting one isn't supported here.

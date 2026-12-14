@@ -22,7 +22,7 @@ import { editorExtensions, readingMode, tasksWritable } from "./livePreview.ts";
 import { cellSelection } from "./tables.ts";
 import { automergeSync } from "./sync.ts";
 import type { Region } from "./regions.ts";
-import type { AgentMark, Session } from "./session.ts";
+import type { AgentMark, Session } from "../syncEngine/contract.ts";
 
 class DelWidget extends WidgetType {
   constructor(

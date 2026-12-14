@@ -1,7 +1,8 @@
 // The bb plugin's copy of the app: `bun build-bb.ts` writes ../bb/web/ (main.js, main.css, icons), which bb/server.ts
 // serves and bb/app.tsx frames. The same screens and stores; only the services under them are swapped for the ones in
 // src/bb/ (AGENTS.md: "services are dumb"), which read and save files of git checkouts on the bb server instead of
-// asking GitHub, and sync live through the plugin server (bb/live.ts) instead of the hub. A module in src/bb/ imports the real one it stands in for, to re-export what it keeps.
+// asking GitHub, and sync live through the plugin server (bb/live.ts) instead of the hub
+// (the sync engine: src/syncEngine/bb.ts for site.ts). A module in src/bb/ imports the real one it stands in for, to re-export what it keeps.
 import { SolidPlugin } from "@dschz/bun-plugin-solid";
 import tailwind from "bun-plugin-tailwind";
 import { rmSync } from "node:fs";
@@ -19,7 +20,7 @@ const swap: Record<string, string> = {
   "github.ts": "bb/github.ts",
   "repo/repoService.ts": "bb/repoService.ts",
   "repo/pulls.ts": "bb/pulls.ts",
-  "doc/session.ts": "bb/session.ts",
+  "syncEngine/site.ts": "syncEngine/bb.ts",
   "doc/sync.ts": "bb/sync.ts",
   "doc/chat.ts": "bb/chat.ts",
 };

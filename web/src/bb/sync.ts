@@ -4,7 +4,7 @@
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { automergeSync as binding } from "../doc/sync.ts";
-import type { Session } from "./session.ts";
+import type { Session } from "../syncEngine/bb.ts";
 
 const colour = (login: string) => {
   let h = 0;

@@ -1,32 +1,17 @@
-// One open file: CRDT doc <-> git. Snapshot ref load/claim, poll + deterministic replay of agent commits, unsaved
-// work kept in the snapshot ref (keep), CAS commit of file + snapshot on Save, conflict marks (an agent's edit
-// interleaved with a human's) stored in the doc.
+// The site's sync engine (contract.ts). One open file: CRDT doc <-> git. Snapshot ref load/claim, poll + deterministic
+// replay of agent commits, unsaved work kept in the snapshot ref (keep), CAS commit of file + snapshot on Save,
+// conflict marks (an agent's edit interleaved with a human's) stored in the doc.
 // This browser keeps a copy of the doc in IndexedDB: a file opens from it at once and catches up with git after.
 import * as A from "@automerge/automerge";
 import { Repo, type DocHandle, type DocumentId, type PeerId } from "@automerge/automerge-repo";
 import { HUB, HttpError, b64, cachedGet, encPath, gh, graphql, post, repoPath, sha1, token, unb64, updateRefs, type User } from "../github.ts";
 import { idbDelete, idbGet, idbPut } from "../idb.ts";
+import { findConflicts } from "../doc/regions.ts";
+import { REPLAY_VERSION, replay } from "../doc/replay.ts";
+import { iconOf } from "../doc/docSelectors.ts";
+import { DocReset, anchor, resolve, type AgentMark, type Anchor, type RLDoc, type RefUpdate, type Session as Contract, type Status } from "./contract.ts";
 import { HubAdapter } from "./hub.ts";
-import { findConflicts } from "./regions.ts";
-import { REPLAY_VERSION, replay } from "./replay.ts";
-import { iconOf } from "./docSelectors.ts";
 
-// Ranges are stored as cursors: `from` = first char (inclusive); `to` = the range's last char, as a "before" cursor
-// (Automerge prefixes those with "-"), so text typed right after the range stays out of it. Anchors written before
-// that (no "-") hold the char after the range, or "end"; an empty range is `from` twice.
-export type Anchor = { from: string; to: string };
-// Where an agent's commit and a human's concurrent edit touched the same words, with each side's version. Docs from
-// before 2026-11-02 may also hold `hunks` (every agent change, kept until reviewed): ignored.
-export type ConflictMark = Anchor & { human: string; agent: string };
-export type AgentMark = { sha: string; author: string; message: string; at: string; conflicts: ConflictMark[] };
-// A draft: this branch forked from `branch` to edit this file. `commit`: the base branch's last commit merged into
-// the draft; `heads`: where the doc's text is exactly that commit's (the next merge from the base replays there);
-// `inGit`: the last of those commits recorded as a git merge parent (behind `commit` until that merge is saved).
-export type Base = { branch: string; commit: string; heads: string[]; inGit: string };
-// images: pictures pasted or dropped into this doc, src as linked -> git blob sha (uploaded at once). A save commits
-// the ones the text links to, next to the file.
-// who: Automerge actor -> "login <noreply email>" of the person typing with it, for a Save's Co-authored-by lines.
-export type RLDoc = { text: string; git?: { commit: string; heads: string[] }; marks?: Record<string, AgentMark>; base?: Base; images?: Record<string, string>; who?: Record<string, string> };
 type Meta = { docId: string; branch: string; path: string; commit: string; heads: string[]; replayVersion: number };
 // icon: the doc's icon (docSelectors' iconOf), so background sync needn't load the doc for it (2.4 MB of text: ~2 s)
 // kept: the heads (joined) of the doc in the snapshot at crdtHead, so a copy knows whether it has work to keep
@@ -38,19 +23,10 @@ const ZERO = "0".repeat(40);
 const lf = (s: string) => s.replaceAll("\r\n", "\n");
 // fetch() throws TypeError when there's no connection at all
 const errText = (e: unknown) => (e instanceof TypeError ? "can't reach GitHub" : String(e instanceof Error ? e.message : e));
-
-// people: GitHub logins of other tabs on this file (peer ids are "<login>-<random>")
-// baseHead: a draft's base branch head, as of the last poll
-export type Status = { saving: boolean; dirty: boolean; error?: string; commit: string; people: string[]; online: boolean; baseHead: string };
-
-// The snapshot ref now holds a different doc (the ref was deleted and recreated): this browser's copy is stale.
-export class DocReset extends Error {}
-
 export const NO_SNAPSHOT = ZERO;
 const docKey = (repo: string, branch: string, path: string) => `${repo.toLowerCase()} ${branch} ${path}`;
 // A doc moved away without being open: this browser's copy of its old path goes (Session.remove does it for the open one)
 export const forgetCopy = (repo: string, branch: string, path: string) => idbDelete("docs", docKey(repo, branch, path));
-export type RefUpdate = { name: string; beforeOid: string; afterOid: string };
 export const snapshotRef = async (branch: string, path: string) => `refs/red-letter/v1/${await sha1(branch)}/${await sha1(path)}`;
 async function headOf(repo: string, branch: string, fresh = false): Promise<string> {
   const ref: { object: { sha: string } } = JSON.parse(await cachedGet(`/repos/${repo}/git/ref/heads/${encPath(branch)}`, { fresh }));
@@ -145,7 +121,7 @@ export async function syncCopy(repo: string, branch: string, path: string, snaps
   return icon;
 }
 
-export class Session {
+export class Session implements Contract {
   handle!: DocHandle<RLDoc>;
   // online until the hub says otherwise: connecting isn't offline (every file switch flashed "offline" for the
   // ~50 ms its socket took); a socket that fails or drops reports it (HubAdapter onclose)
@@ -533,22 +509,11 @@ export class Session {
     return r.heads;
   }
 
-  // ---- anchors ----
   anchor(from: number, to: number): Anchor {
-    const d = this.doc;
-    const at = (i: number) => A.getCursor(d, ["text"], i >= d.text.length ? "end" : i);
-    // "before": if that char is deleted, the end moves back onto the char before it
-    return { from: at(from), to: to > from ? A.getCursor(d, ["text"], to - 1, "before") : at(from) };
+    return anchor(this.doc, from, to);
   }
-
   resolve(a: Anchor): { from: number; to: number } | null {
-    try {
-      const from = A.getCursorPosition(this.doc, ["text"], a.from);
-      const to = A.getCursorPosition(this.doc, ["text"], a.to) + (a.to.startsWith("-") ? 1 : 0);
-      return { from, to: Math.max(from, to) };
-    } catch {
-      return null; // cursor from another doc identity
-    }
+    return resolve(this.doc, a);
   }
 
   // ---- images ----

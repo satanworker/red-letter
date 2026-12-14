@@ -5,7 +5,7 @@ import type { Commit } from "../repo/repoService.ts";
 import type { PrState } from "../repo/pulls.ts";
 import { editRegions, type Region } from "./regions.ts";
 import { textChanges } from "./textDiff.ts";
-import type { AgentMark, Session } from "./session.ts";
+import type { AgentMark, Session } from "../syncEngine/contract.ts";
 
 type PanelState = { picked: boolean; tab: "comments" | "history" | "outline" };
 export type HistoryEntry = { commit: Commit; conflicts?: AgentMark };

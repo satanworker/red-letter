@@ -4,7 +4,8 @@ import { createStore } from "solid-js/store";
 import { clearIcons, clearReview, closeFile, doc, failDraft, noteDraft, noteIcon, openFile, refreshPr, runDraft } from "../doc/docStore.ts";
 import { refreshComments } from "../comments/commentsStore.ts";
 import { loadPulls, pulls, refreshPulls, setReviewing, showView, unfoldPr } from "../pulls/pullsStore.ts";
-import { NO_SNAPSHOT, forgetCopy, prefetchTexts, snapshotHeads, snapshotRef, syncCopy, type RefUpdate, type Session } from "../doc/session.ts";
+import type { RefUpdate, Session } from "../syncEngine/contract.ts";
+import { syncEngine } from "../syncEngine/index.ts";
 import { HttpError, authKind, completeSignIn, currentUser, encPath, repoPath, token, type User } from "../github.ts";
 import { approvePr, closePr, mergeInto, mergePr, openPr, openPrFrom, requestChanges, requestReviewers, reviewBranch, touchFile, type Pr } from "./pulls.ts";
 import { selectMoveTarget } from "./repoSelectors.ts";
@@ -222,14 +223,14 @@ async function rewrite(src: string, target: string | null, copy: boolean, messag
   const branch = state.branch;
   set("treeNote", { text: busy, error: false });
   try {
-    const heads = await snapshotHeads(r.full_name, branch, true);
+    const heads = await syncEngine.snapshotHeads(r.full_name, branch, true);
     const snapshots = async (paths: [string, string | null][], skip = "") => {
       const refs: RefUpdate[] = [];
       if (copy) return refs;
       for (const [p] of paths) {
-        const ref = await snapshotRef(branch, p);
+        const ref = await syncEngine.snapshotRef(branch, p);
         const sha = p !== skip && heads.get(ref);
-        if (sha) refs.push({ name: ref, beforeOid: sha, afterOid: NO_SNAPSHOT });
+        if (sha) refs.push({ name: ref, beforeOid: sha, afterOid: syncEngine.NO_SNAPSHOT });
       }
       return refs;
     };
@@ -256,7 +257,7 @@ async function rewrite(src: string, target: string | null, copy: boolean, messag
     }
     set("treeNote", null);
     if (state.repo !== r || state.branch !== branch) return null;
-    if (!copy) for (const [p] of paths) if (!open || p !== open.path) void forgetCopy(r.full_name, branch, p);
+    if (!copy) for (const [p] of paths) if (!open || p !== open.path) void syncEngine.forgetCopy(r.full_name, branch, p);
     return { paths: new Map(paths), open };
   } catch (e) {
     set("treeNote", null);
@@ -760,12 +761,12 @@ async function syncAll(repo: string, branch: string, cached: string[]) {
   const run = ++syncRun;
   clearIcons(); // another repo or branch: its docs' icons come in as they sync
   try {
-    const [docs, heads, head] = await Promise.all([listDocs(repo, branch), snapshotHeads(repo, branch), branchHead(repo, branch)]);
+    const [docs, heads, head] = await Promise.all([listDocs(repo, branch), syncEngine.snapshotHeads(repo, branch), branchHead(repo, branch)]);
     // the sidebar showed this browser's last list; files added or removed since show up now
     if (run === syncRun && docs.join("\n") !== cached.join("\n")) set("docs", docs);
     // every doc's text at head in one GraphQL call (the unopened ones are synced from it; the others take their line
     // endings from it), instead of one REST call each
-    await prefetchTexts(repo, head, docs).catch(() => {});
+    await syncEngine.prefetchTexts(repo, head, docs).catch(() => {});
     // four at a time: GitHub's latency (~400 ms per request), not bandwidth, is the limit
     const queue = docs.slice();
     const worker = async () => {
@@ -775,7 +776,7 @@ async function syncAll(repo: string, branch: string, cached: string[]) {
         const p = path;
         const isOpen = () => doc.opening === p || doc.session?.path === p;
         if (isOpen()) continue;
-        const icon = await syncCopy(repo, branch, p, heads.get(await snapshotRef(branch, p)) ?? NO_SNAPSHOT, head, isOpen);
+        const icon = await syncEngine.syncCopy(repo, branch, p, heads.get(await syncEngine.snapshotRef(branch, p)) ?? syncEngine.NO_SNAPSHOT, head, isOpen);
         if (run === syncRun) noteIcon(p, icon);
       }
     };

@@ -2,6 +2,11 @@
 
 How Red Letter got built, newest first. Live at [diff.satanworker.com](https://diff.satanworker.com); the design and current status are in [docs/DESIGN.md](docs/DESIGN.md).
 
+## 2026-12-14: Going back to a doc in bb is instant
+
+- **A doc opened before on the page opens at once** (`web/src/syncEngine/bb.ts`): its Automerge copy is kept when you leave it, shown straight away, and merged with whatever the server got meanwhile once the socket is back. Before, every click waited for a new WebSocket and the whole doc, which over Tailscale took past the 300 ms "Opening …" mark. With 400 ms of latency: ~500 ms and "Opening …" before, 85–160 ms and no spinner now. A doc not opened yet on the page still waits for the server.
+- **The sync engines have a home in the code** (`web/src/syncEngine/`, `docs/adr/0001`, `GLOSSARY.md`): the site and bb keep docs in step in different ways (no server holding docs; a server holding them), so each has its own engine (`site.ts`, `bb.ts`) behind one contract (`contract.ts`) that the stores, selectors and editor use. Both are type-checked against it: a store calling what bb lacks fails `tsc` instead of breaking on a click. No change in behaviour.
+
 ## 2026-12-10: Live co-editing in bb
 
 - **Everyone on a doc in bb types into the same text, character by character** (`bb/live.ts`): the plugin server holds the file's Automerge doc and syncs it with each browser over a WebSocket, as the hub does for the site. Before, each browser wrote the whole file after a pause in typing and read it every 3 s; two people in the same paragraph got "your version was kept".

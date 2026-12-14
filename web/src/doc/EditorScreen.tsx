@@ -194,6 +194,12 @@ export function EditorScreen() {
                   offline
                 </span>
               </Show>
+              {/* shown only once catching up has taken a moment (app.css): most docs are current at once */}
+              <Show when={doc.status.catchingUp}>
+                <span class="rl-late text-muted" title="This is your browser's copy; what others changed meanwhile is on its way">
+                  Updating…
+                </span>
+              </Show>
               <Show when={doc.status.error}>
                 {(err) => (
                   <button class="cursor-pointer text-red" title={err()} onClick={() => toast(`Couldn't save: ${err()}`)}>

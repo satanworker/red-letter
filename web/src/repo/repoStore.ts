@@ -126,6 +126,7 @@ function setTabs(tabs: Tab[]) {
   tabs = tabs.filter((t) => !seen.has(JSON.stringify(t)) && seen.add(JSON.stringify(t)));
   set("tabs", tabs);
   localStorage.setItem(tabsKey(state.repo!.full_name), JSON.stringify(tabs));
+  syncEngine.setTabs(state.repo!.full_name, state.branch, tabs.flatMap((t) => ("path" in t && t.path ? [t.path] : [])));
 }
 // `t` among the tabs: where it is, or right after `from` (in its place with `replace`), or last
 function withTab(tabs: Tab[], t: Tab, from: Tab | null, replace = false): Tab[] {

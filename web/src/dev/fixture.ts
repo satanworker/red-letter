@@ -48,7 +48,7 @@ export function showFixture(f: Fixture): Session {
   fixtureDoc({
     session,
     login: "satanworker",
-    status: { saving: false, dirty: false, commit: "9d164de52712fd3d5373d4f8ae31e3de0b80ad35", people: [], online: true, baseHead: "" },
+    status: { saving: false, dirty: false, commit: "9d164de52712fd3d5373d4f8ae31e3de0b80ad35", people: [], online: true, baseHead: "", catchingUp: false },
     picked: true,
     tab: "comments",
   });

@@ -123,89 +123,157 @@ test("locate: a .md bb opens is a doc when it is in any repo's checkout, by abso
   assert.equal(await locate({ path: join(root, "plans", "missing.md") }), null);
 });
 
-test("live: two browsers' typing and an agent's write to the file merge character by character, and reach the file", async () => {
+test("live: pages' typing and an agent's write to the file merge character by character, and reach the file; one socket carries a page's docs", async () => {
   await A.initializeBase64Wasm(automergeWasmBase64);
   const dir = await mkdtemp(join(tmpdir(), "rl-"));
   execFileSync("git", ["init", "-q", dir]);
-  const file = join(dir, "q1.md");
+  const file = join(dir, "q1.md"), file2 = join(dir, "q2.md");
   await writeFile(file, "# Q1\n\nalpha\n");
+  await writeFile(file2, "# Q2\n");
   const { bb, harness } = createFakePluginHost({ pluginId: "red-letter" });
   plugin(bb, { repos: async () => [{ name: "acme/docs", title: "Docs", root: dir }] });
 
-  // a browser as web/src/syncEngine/bb.ts is: the doc from the hello, then sync messages both ways
+  // a page as web/src/syncEngine/bb.ts is: one socket; each doc opened on it under a number, the doc whole unless the
+  // page holds it, then sync messages both ways
   type Doc = { text: string };
-  const browser = async (login: string) => {
-    const ws = await harness.behavior.experimental_openWebSocket("/live?repo=acme%2Fdocs&path=q1.md", { headers: { "tailscale-user-login": `${login}@github` } });
-    const b = { ws, doc: null as A.Doc<Doc> | null, sync: A.initSyncState(), read: 0, said: [] as any[] };
-    return b;
+  type Held = { n: number; doc: A.Doc<Doc> | null; sync: A.SyncState; said: any[]; whole: number };
+  const frame = (n: number, body: Uint8Array) => {
+    const out = new Uint8Array(5 + body.length);
+    out[0] = 1;
+    new DataView(out.buffer).setUint32(1, n, true);
+    out.set(body, 5);
+    return out;
   };
-  type B = Awaited<ReturnType<typeof browser>>;
-  const pump = async (...bs: B[]) => {
+  const page = async (login: string) => ({ ws: await harness.behavior.experimental_openWebSocket("/live", { headers: { "tailscale-user-login": `${login}@github` } }), read: 0, docs: new Map<number, Held>() });
+  type Page = Awaited<ReturnType<typeof page>>;
+  const say = (p: Page, m: object) => p.ws.receive(JSON.stringify(m));
+  // have: a doc the page held before (its id, from that hello). Back once the server has answered (it looks the file up first).
+  const hold = async (p: Page, n: number, path: string, have?: Held) => {
+    const h: Held = { n, doc: have?.doc ?? null, sync: A.initSyncState(), said: [], whole: 0 };
+    p.docs.set(n, h);
+    const before = p.ws.sent.length;
+    await say(p, { type: "open", n, repo: "acme/docs", path, have: have?.said[0].id ?? "" });
+    for (let i = 0; i < 300 && p.ws.sent.length === before; i++) await new Promise((r) => setTimeout(r, 10));
+    return h;
+  };
+  const pump = async (...ps: Page[]) => {
     for (let quiet = false; !quiet; ) {
       quiet = true;
-      for (const b of bs) {
-        for (; b.read < b.ws.sent.length; b.read++, quiet = false) {
-          const m = b.ws.sent[b.read]!;
-          if (typeof m === "string") b.said.push(JSON.parse(m));
-          else if (m[0] === 0) b.doc = A.load<Doc>(m.subarray(1));
-          else [b.doc, b.sync] = A.receiveSyncMessage(b.doc!, b.sync, m.subarray(1));
+      for (const p of ps) {
+        for (; p.read < p.ws.sent.length; p.read++, quiet = false) {
+          const m = p.ws.sent[p.read]!;
+          if (typeof m === "string") {
+            const said = JSON.parse(m);
+            p.docs.get(said.n)!.said.push(said);
+            continue;
+          }
+          const h = p.docs.get(new DataView(m.buffer, m.byteOffset).getUint32(1, true))!;
+          if (m[0] === 0) [h.doc, h.whole] = [A.load<Doc>(m.subarray(5)), h.whole + 1];
+          else [h.doc, h.sync] = A.receiveSyncMessage(h.doc!, h.sync, m.subarray(5));
         }
-        const [s, out] = A.generateSyncMessage(b.doc!, b.sync);
-        b.sync = s;
-        if (out) {
-          quiet = false;
-          await b.ws.receive(Uint8Array.of(1, ...out));
+        for (const h of p.docs.values()) {
+          if (!h.doc || h.said[0]?.type !== "hello") continue;
+          const [s, out] = A.generateSyncMessage(h.doc, h.sync);
+          h.sync = s;
+          if (out) {
+            quiet = false;
+            await p.ws.receive(frame(h.n, out));
+          }
         }
       }
     }
   };
-  const type = (b: B, at: string, text: string) => (b.doc = A.change(b.doc!, (d) => A.splice(d, ["text"], d.text.indexOf(at) + at.length, 0, text)));
+  const type = (h: Held, at: string, text: string) => (h.doc = A.change(h.doc!, (d) => A.splice(d, ["text"], d.text.indexOf(at) + at.length, 0, text)));
   const settle = () => new Promise((r) => setTimeout(r, 700)); // past a write and a look at the file
+  const people = (h: Held) => h.said.findLast((m: any) => m.type === "people")?.people.map((p: any) => p.login);
 
-  const stevie = await browser("stevie"), deven = await browser("deven");
+  const stevie = await page("stevie"), deven = await page("deven");
+  const s1 = await hold(stevie, 1, "q1.md"), d1 = await hold(deven, 1, "q1.md");
   await pump(stevie, deven);
-  assert.equal(stevie.doc!.text, "# Q1\n\nalpha\n");
-  assert.equal(deven.said.find((m) => m.type === "hello")?.committed, false); // never pushed
-  assert.deepEqual(stevie.said.findLast((m: any) => m.type === "people").people.map((p: any) => p.login), ["stevie", "deven"]);
+  assert.equal(s1.doc!.text, "# Q1\n\nalpha\n");
+  assert.equal(d1.said[0].committed, false); // never pushed
+  // a doc in a tab that isn't on screen doesn't make its person one of the people there
+  assert.equal(people(s1), undefined);
+  await say(stevie, { type: "view", n: 1, on: true });
+  await pump(stevie, deven);
+  assert.deepEqual(people(d1), ["stevie"]);
+  await say(deven, { type: "view", n: 1, on: true });
+  await pump(stevie, deven);
+  assert.deepEqual(people(s1), ["stevie", "deven"]);
 
   // both type in the same word at once
-  type(stevie, "\n\n", "one ");
-  type(deven, "alpha", " two");
+  type(s1, "\n\n", "one ");
+  type(d1, "alpha", " two");
   await pump(stevie, deven);
-  assert.equal(stevie.doc!.text, "# Q1\n\none alpha two\n");
-  assert.equal(deven.doc!.text, stevie.doc!.text);
+  assert.equal(s1.doc!.text, "# Q1\n\none alpha two\n");
+  assert.equal(d1.doc!.text, s1.doc!.text);
   await settle();
   assert.equal(await readFile(file, "utf8"), "# Q1\n\none alpha two\n");
 
   // an agent edits the file while stevie is typing
-  type(stevie, "two", "!");
+  type(s1, "two", "!");
   await writeFile(file, "# Q1 plan\n\none alpha two\n");
   await settle();
   await pump(stevie, deven);
-  assert.equal(deven.doc!.text, "# Q1 plan\n\none alpha two!\n");
+  assert.equal(d1.doc!.text, "# Q1 plan\n\none alpha two!\n");
   await settle();
   assert.equal(await readFile(file, "utf8"), "# Q1 plan\n\none alpha two!\n");
 
   // where each one is, for the others; a flush answers once the file has the asker's typing
-  await stevie.ws.receive(JSON.stringify({ type: "cursor", from: "a", to: "b", back: false }));
+  await say(stevie, { type: "cursor", n: 1, from: "a", to: "b", back: false });
   await pump(stevie, deven);
-  assert.deepEqual(deven.said.findLast((m: any) => m.type === "cursor"), { type: "cursor", peer: stevie.said[0].peer, login: "stevie", from: "a", to: "b", back: false });
-  type(deven, "plan", " B");
-  await deven.ws.receive(JSON.stringify({ type: "flush", id: "f1", heads: A.getHeads(deven.doc!) }));
+  assert.deepEqual(d1.said.findLast((m: any) => m.type === "cursor"), { type: "cursor", peer: s1.said[0].peer, login: "stevie", from: "a", to: "b", back: false, n: 1 });
+  type(d1, "plan", " B");
+  await say(deven, { type: "flush", n: 1, id: "f1", heads: A.getHeads(d1.doc!) });
   await pump(stevie, deven);
   await settle();
   await pump(stevie, deven);
-  assert.ok(deven.said.some((m) => m.type === "flushed" && m.id === "f1"));
+  assert.ok(d1.said.some((m) => m.type === "flushed" && m.id === "f1"));
   assert.equal(await readFile(file, "utf8"), "# Q1 plan B\n\none alpha two!\n");
 
-  // all gone: the doc is kept; reopened, it is the same history (no text twice)
+  // a second doc on stevie's socket: its own text and file; one that isn't there says so
+  const s2 = await hold(stevie, 2, "q2.md"), s3 = await hold(stevie, 3, "nope.md");
+  await pump(stevie, deven);
+  assert.equal(s2.doc!.text, "# Q2\n");
+  assert.deepEqual(s3.said, [{ type: "gone", n: 3, code: 4404, reason: "No such document." }]);
+  type(s2, "Q2", " plan");
+  await pump(stevie, deven);
+  await settle();
+  assert.equal(await readFile(file2, "utf8"), "# Q2 plan\n");
+  assert.equal(await readFile(file, "utf8"), "# Q1 plan B\n\none alpha two!\n");
+  // its tab closed: what happens to the file afterwards isn't sent to the page
+  await say(stevie, { type: "close", n: 2 });
+  await settle();
+  await pump(stevie, deven);
+  const sent = stevie.ws.sent.length;
+  await writeFile(file2, "# Q2 plan, agreed\n");
+  await settle();
+  assert.equal(stevie.ws.sent.length, sent);
+
+  // stevie stops looking at q1 (another tab on screen), then leaves altogether (away, or the socket dropped)
+  await say(stevie, { type: "view", n: 1, on: false });
+  await pump(stevie, deven);
+  assert.deepEqual(people(d1), ["deven"]);
   await stevie.ws.close();
+  type(d1, "one", " and");
+  await pump(deven);
+  // back: the page says which doc it holds, isn't sent it again, and catches up
+  const back = await page("stevie");
+  const b1 = await hold(back, 1, "q1.md", s1);
+  await pump(back, deven);
+  assert.equal(b1.whole, 0);
+  assert.equal(b1.doc!.text, "# Q1 plan B\n\none and alpha two!\n");
+
+  // all gone: the doc is kept; reopened, it is the same history (no text twice)
+  await back.ws.close();
   await deven.ws.close();
   await settle();
-  const again = await browser("stevie");
+  const again = await page("stevie");
+  const a1 = await hold(again, 1, "q1.md");
   await pump(again);
-  assert.equal(again.doc!.text, "# Q1 plan B\n\none alpha two!\n");
-  assert.equal(again.said[0].id, stevie.said[0].id);
+  assert.equal(a1.whole, 1);
+  assert.equal(a1.doc!.text, "# Q1 plan B\n\none and alpha two!\n");
+  assert.equal(a1.said[0].id, s1.said[0].id);
   await again.ws.close();
   await settle();
   await harness.lifecycle.dispose();

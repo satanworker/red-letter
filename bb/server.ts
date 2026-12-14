@@ -13,7 +13,7 @@ import { copyFile, mkdir, open, readFile, realpath, rename, unlink, writeFile } 
 import { dirname, extname, isAbsolute, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { liveDocs, type Peer } from "./live.ts";
+import { liveDocs, type Page } from "./live.ts";
 
 type User = { login: string; avatar_url: string; id: number };
 // name: "owner/repo" as on GitHub; root: its checkout here; remote: where a missing checkout is cloned from
@@ -172,29 +172,23 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
     return c.json([...logins].map((login): User => ({ login, avatar_url: "", id: 0 })));
   });
 
-  // An open doc, live: ?repo=&path=. 4404: no such doc; 4000: it was moved or deleted (live.ts).
+  // The docs a browser page has in its tabs, live, over one socket (live.ts).
   const live = liveDocs(join(bb.storage.experimental_directory(), "live"), (m) => bb.log.warn(m));
   bb.http.experimental_websocket("/live", (ctx) => {
-    let peer: Peer | null = null, closed = false;
+    let page: Page | undefined;
     return {
-      async onOpen(socket) {
-        const repo = await checkout(ctx.url.searchParams.get("repo") ?? undefined).catch(() => null);
-        const path = ctx.url.searchParams.get("path") ?? "";
-        const file = await fileOf(repo, path, [".md"]);
-        if (!repo || !file) return socket.close(4404, "No such document.");
-        try {
-          peer = await live.join(file, socket, who((n) => ctx.headers.get(n)).login, () => committed(repo, path).catch(() => false));
-        } catch (e) {
-          bb.log.warn(`live ${path}: ${String(e)}`);
-          return socket.close(4500, "Couldn't open the document.");
-        }
-        if (closed) live.leave(peer);
+      onOpen(socket) {
+        // shortcut: a page loaded before one socket carried every doc (2026-12-14) asks for its doc in the URL and would
+        // type on into nothing: told its doc was reset, it says "copy what you typed, then reload". Gone once no such page is open.
+        if (ctx.url.searchParams.has("repo")) return void socket.send(JSON.stringify({ type: "hello", id: "reload", peer: "", committed: true }));
+        page = live.connect(socket, who((n) => ctx.headers.get(n)).login, async (name, path) => {
+          const repo = await checkout(name).catch(() => null);
+          const file = await fileOf(repo, path, [".md"]);
+          return repo && file ? { file, committed: () => committed(repo, path).catch(() => false) } : null;
+        });
       },
-      onMessage: (_socket, data) => void (peer && live.receive(peer, data)),
-      onClose: () => {
-        closed = true;
-        if (peer) live.leave(peer);
-      },
+      onMessage: (_socket, data) => page?.receive(data),
+      onClose: () => page?.close(),
     };
   });
 

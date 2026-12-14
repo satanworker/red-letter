@@ -147,12 +147,14 @@ export async function repoOpened(repo: string, branch: string, docs: string[], o
   await Promise.all([worker(), worker(), worker(), worker()]);
   if (!on.stale()) console.log(`[rl] synced ${docs.length} docs of ${repo}@${branch} in the background`);
 }
+// Only the doc on screen is live here: a tab's doc opens from this browser's copy and catches up (docs/adr/0001).
+export function setTabs(_repo: string, _branch: string, _paths: string[]) {}
 
 export class Session implements Contract {
   handle!: DocHandle<RLDoc>;
   // online until the hub says otherwise: connecting isn't offline (every file switch flashed "offline" for the
   // ~50 ms its socket took); a socket that fails or drops reports it (HubAdapter onclose)
-  status: Status = { saving: false, dirty: false, commit: "", people: [], online: true, baseHead: "" };
+  status: Status = { saving: false, dirty: false, commit: "", people: [], online: true, baseHead: "", catchingUp: false };
   onStatus: () => void = () => {};
   // Resolves once the doc has caught up with git (or failed to: see status.error). Rejects with DocReset.
   synced: Promise<void> = Promise.resolve();
@@ -247,7 +249,7 @@ export class Session implements Contract {
       this.#kept = local.kept ?? "";
       this.log("opened this browser's copy");
       this.#watch();
-      this.synced = this.#catchUp();
+      this.synced = this.#catchingUp(this.#catchUp());
       return;
     }
     // the branch head is asked for alongside: a first opener builds on it, and the poll after loading reuses the answer
@@ -273,7 +275,7 @@ export class Session implements Contract {
     this.#flushLocal();
     const claim = this.#crdtHead === ZERO && this.canWrite ? this.#claim(this.doc.git!.commit, this.doc.git!.heads) : Promise.resolve();
     this.#ready = Promise.all([eol, claim.catch(() => {})]).then(() => {});
-    this.synced = claim.then(() => this.poll());
+    this.synced = this.#catchingUp(claim.then(() => this.poll()));
   }
 
   // The first opener's snapshot: four calls (~2 s), made while the doc already shows; saves wait for it (#ready).
@@ -308,6 +310,15 @@ export class Session implements Contract {
     this.#watch();
     this.#flushLocal();
     this.synced = this.save();
+  }
+
+  // The header says "Updating…" while the text shown waits for what others kept and what git has.
+  #catchingUp(caughtUp: Promise<void>): Promise<void> {
+    this.status.catchingUp = true;
+    return caughtUp.finally(() => {
+      this.status.catchingUp = false;
+      this.onStatus();
+    });
   }
 
   // Opened from this browser's copy: merge what others kept or saved since (their snapshot), then replay agent commits.

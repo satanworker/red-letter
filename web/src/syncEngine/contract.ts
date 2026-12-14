@@ -26,7 +26,8 @@ export type RLDoc = { text: string; git?: { commit: string; heads: string[] }; m
 
 // people: logins of the others on this file
 // baseHead: a draft's base branch head, as of the last poll
-export type Status = { saving: boolean; dirty: boolean; error?: string; commit: string; people: string[]; online: boolean; baseHead: string };
+// catchingUp: the text shown is this browser's copy, and what others did meanwhile is still on its way ("Updating…")
+export type Status = { saving: boolean; dirty: boolean; error?: string; commit: string; people: string[]; online: boolean; baseHead: string; catchingUp: boolean };
 export type RefUpdate = { name: string; beforeOid: string; afterOid: string };
 
 // This browser's copy is of another doc than the one now kept for the file (it was recreated): the file reopens.
@@ -98,6 +99,8 @@ export interface SyncEngine {
   Session: new (repoName: string, repoId: string, branch: string, path: string, canWrite: boolean, user: User) => Session;
   // The repo opened on `branch` with these docs: whatever the engine does for the ones that aren't open.
   repoOpened(repo: string, branch: string, docs: string[], on: RepoOpened): Promise<void>;
+  // These are the repo's file tabs now (bb keeps each one's doc live; on the site only the doc on screen is).
+  setTabs(repo: string, branch: string, paths: string[]): void;
   // The site's snapshot refs, which repoStore deletes and moves with the files they belong to (bb has none).
   NO_SNAPSHOT: string;
   snapshotRef(branch: string, path: string): Promise<string>;

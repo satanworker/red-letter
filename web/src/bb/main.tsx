@@ -9,6 +9,7 @@ import { App } from "../App.tsx";
 import "../app.css";
 import { listen } from "../listeners.ts";
 import { fixtureRepo, navigateTo, openRoute, repo } from "../repo/repoStore.ts";
+import { setAway } from "../syncEngine/bb.ts";
 import { api } from "./github.ts";
 
 await initializeWasm(wasmUrl);
@@ -92,3 +93,19 @@ if (parent !== window) {
   // the frame may have been moved to another doc's place while this loaded: the page answers with the doc it wants
   parent.postMessage({ type: "red-letter:ready" }, location.origin);
 }
+
+// Away (GLOSSARY.md): Red Letter isn't on the person's screen. bb moves the frame off-screen while it shows something
+// else (bb/app.tsx), and the browser hides a tab in the background or behind another window. The sync engine then
+// lets its socket go, and takes it up again on return. A second's grace: bb moves the frame through off-screen on its
+// way between the full page and a side panel.
+let inView = true, leaving = 0;
+const look = () => {
+  clearTimeout(leaving);
+  if (inView && !document.hidden) setAway(false);
+  else leaving = window.setTimeout(() => setAway(true), 1000);
+};
+new IntersectionObserver((seen) => {
+  inView = seen.at(-1)!.isIntersecting;
+  look();
+}).observe(document.documentElement);
+addEventListener("visibilitychange", look);

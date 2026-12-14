@@ -5,10 +5,19 @@
 // The doc is kept in the plugin's folder beside the heads its file was written at: a restart picks up the same history
 // (browsers still open merge into it), and an edit made to the file while nobody had it open is taken in the same way.
 //
-// Frames: binary [0][doc] the whole doc (on joining), [1][msg] a sync message (both ways). Text, JSON, server -> browser:
-// hello {id, peer, committed}, people {people: [{peer, login}]}, cursor {peer, login, from, to, back}, committed {value},
-// flushed {id}. Browser -> server: cursor {from, to, back} (Automerge cursors), flush {id, heads} (write the file once the
-// doc has these heads: Save and leaving wait for it).
+// One socket per browser page carries every doc it has in a tab. Nothing lives on the socket that the page can't send
+// again: after a drop it reconnects and opens each doc anew, saying which doc it holds, and the sync protocol works
+// out the rest. Every frame names its doc by `n`, a number the page picks when it opens the doc on this socket.
+// Binary [kind][n, 4 bytes little-endian][body]: 0 the whole doc (to a page that doesn't hold it), 1 a sync message
+// (both ways). Text, JSON. Browser -> server:
+//   open {n, repo, path, have}  have: the id of the doc the page holds ("": none); it then sends the first sync message
+//   close {n}
+//   view {n, on}                the doc is on the person's screen: only then are they among its people
+//   cursor {n, from, to, back}  (Automerge cursors)
+//   flush {n, id, heads}        write the file once the doc has these heads: Save and leaving wait for it
+// Server -> browser: hello {n, id, peer, committed}, gone {n, code, reason} (4404 no such doc, 4000 moved or deleted,
+// 4429 too many, 4500), people {n, people: [{peer, login}]}, cursor {n, peer, login, from, to, back},
+// committed {n, value}, flushed {n, id}.
 import * as A from "@automerge/automerge/slim";
 import { automergeWasmBase64 } from "@automerge/automerge/automerge.wasm.base64";
 import type { ExperimentalPluginWebSocket as Socket } from "@get-bb/plugin-sdk";
@@ -19,7 +28,8 @@ import { dirname, join } from "node:path";
 
 type Text = { text: string };
 type Cursor = { from: string; to: string; back: boolean };
-export type Peer = { socket: Socket; id: string; login: string; sync: A.SyncState; cursor?: Cursor; flushes: { id: string; heads: A.Heads }[]; live?: Live };
+// One page's hold on one doc. drop: the page's socket forgets it (the doc went away under it).
+type Peer = { socket: Socket; n: number; id: string; login: string; sync: A.SyncState; viewing: boolean; cursor?: Cursor; flushes: { id: string; heads: A.Heads }[]; live: Live; drop: () => void };
 type Live = {
   file: string;
   id: string; // the doc's identity: a browser holding another doc's history must not merge it in (duplicated text)
@@ -32,15 +42,21 @@ type Live = {
   queue: Promise<unknown>; // file reads and writes, one at a time
   gone: boolean;
 };
+// One browser page on its socket: what it sends, and its end.
+export type Page = { receive(data: string | Uint8Array): void; close(): void };
+// The file a repo's path names, and whether nothing of it is left to save; null: no such doc.
+type Find = (repo: string, path: string) => Promise<{ file: string; committed: () => Promise<boolean> } | null>;
 
 const wasm = A.initializeBase64Wasm(automergeWasmBase64);
 const WRITE_MS = 250; // a write at most this long after a change, also while typing goes on
 const WATCH_MS = 300;
+const MAX_DOCS = 200; // on one socket: far past any tab strip
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
-const frame = (kind: number, body: Uint8Array) => {
-  const out = new Uint8Array(1 + body.length);
+const frame = (kind: number, n: number, body: Uint8Array) => {
+  const out = new Uint8Array(5 + body.length);
   out[0] = kind;
-  out.set(body, 1);
+  new DataView(out.buffer).setUint32(1, n, true);
+  out.set(body, 5);
   return out;
 };
 // written whole beside the file, then moved over it: a crash mid-write leaves the old file
@@ -60,13 +76,15 @@ export function liveDocs(dir: string, log: (m: string) => void = () => {}) {
     return next;
   };
   const send = (p: Peer, m: string | Uint8Array) => p.socket.readyState === 1 && p.socket.send(m);
+  const say = (p: Peer, m: object) => send(p, JSON.stringify({ ...m, n: p.n }));
   const tell = (l: Live, m: object, but?: Peer) => {
-    for (const p of l.peers) if (p !== but) send(p, JSON.stringify(m));
+    for (const p of l.peers) if (p !== but) say(p, m);
   };
+  const people = (l: Live) => tell(l, { type: "people", people: [...l.peers].filter((o) => o.viewing).map((o) => ({ peer: o.id, login: o.login })) });
   const syncTo = (l: Live, p: Peer) => {
     const [s, m] = A.generateSyncMessage(l.doc, p.sync);
     p.sync = s;
-    if (m) send(p, frame(1, m));
+    if (m) send(p, frame(1, p.n, m));
   };
 
   // The file's text when it isn't what was last written: someone else's edit of that text, applied where the doc read
@@ -87,7 +105,7 @@ export function liveDocs(dir: string, log: (m: string) => void = () => {}) {
     l.timer ??= setTimeout(() => void queued(l, () => write(l)), WRITE_MS);
     for (const p of l.peers)
       for (const f of p.flushes.splice(0)) {
-        if (A.hasHeads(l.doc, f.heads)) void queued(l, () => write(l)).then(() => send(p, JSON.stringify({ type: "flushed", id: f.id })));
+        if (A.hasHeads(l.doc, f.heads)) void queued(l, () => write(l)).then(() => say(p, { type: "flushed", id: f.id }));
         else p.flushes.push(f);
       }
   }
@@ -128,66 +146,116 @@ export function liveDocs(dir: string, log: (m: string) => void = () => {}) {
     return l;
   }
 
-  return {
-    // A browser on `file`: it gets the doc, and from then on its changes and everyone else's.
-    async join(file: string, socket: Socket, login: string, committed: () => Promise<boolean>): Promise<Peer> {
-      let p = open.get(file);
-      if (!p) open.set(file, (p = committed().then((c) => load(file, c))));
-      p.catch(() => open.delete(file));
-      const l = await p;
-      const peer: Peer = { socket, id: randomUUID().slice(0, 8), login, sync: A.initSyncState(), flushes: [], live: l };
-      l.peers.add(peer);
-      send(peer, JSON.stringify({ type: "hello", id: l.id, peer: peer.id, committed: l.committed }));
-      send(peer, frame(0, A.save(l.doc)));
-      tell(l, { type: "people", people: [...l.peers].map((o) => ({ peer: o.id, login: o.login })) });
-      for (const o of l.peers) if (o.cursor && o !== peer) send(peer, JSON.stringify({ type: "cursor", peer: o.id, login: o.login, ...o.cursor }));
-      return peer;
-    },
+  // A page takes up `file`: told which doc it is and, unless the page holds that doc already, given it whole.
+  async function enter(file: string, committed: () => Promise<boolean>, peer: Omit<Peer, "id" | "sync" | "viewing" | "flushes" | "live">, have: string): Promise<Peer> {
+    let p = open.get(file);
+    if (!p) open.set(file, (p = committed().then((c) => load(file, c))));
+    p.catch(() => open.delete(file));
+    const l = await p;
+    const joined: Peer = { ...peer, id: randomUUID().slice(0, 8), sync: A.initSyncState(), viewing: false, flushes: [], live: l };
+    l.peers.add(joined);
+    say(joined, { type: "hello", id: l.id, peer: joined.id, committed: l.committed });
+    if (have !== l.id) send(joined, frame(0, joined.n, A.save(l.doc)));
+    return joined;
+  }
 
-    receive(peer: Peer, data: string | Uint8Array) {
-      const l = peer.live!;
-      if (l.gone) return;
-      if (typeof data !== "string") {
-        if (data[0] !== 1) return;
-        const before = A.getHeads(l.doc);
-        try {
-          [l.doc, peer.sync] = A.receiveSyncMessage(l.doc, peer.sync, data.subarray(1));
-        } catch (e) {
-          return log(`${l.file}: a bad sync message from ${peer.login}: ${String(e)}`);
-        }
-        if (A.equals(before, A.getHeads(l.doc))) syncTo(l, peer);
-        else changed(l);
-        return;
-      }
-      let m: { type?: string; from?: unknown; to?: unknown; back?: unknown; id?: unknown; heads?: unknown };
-      try {
-        m = JSON.parse(data);
-      } catch {
-        return;
-      }
-      if (m.type === "cursor" && typeof m.from === "string" && typeof m.to === "string" && m.from.length + m.to.length < 200) {
-        peer.cursor = { from: m.from, to: m.to, back: m.back === true };
-        tell(l, { type: "cursor", peer: peer.id, login: peer.login, ...peer.cursor }, peer);
-      } else if (m.type === "flush" && typeof m.id === "string" && Array.isArray(m.heads)) {
-        peer.flushes.push({ id: m.id, heads: m.heads.map(String) });
-        changed(l);
-      }
-    },
-
-    // The browser left; the last one out writes the file and lets the doc go.
-    leave(peer: Peer) {
-      const l = peer.live!;
-      if (!l.peers.delete(peer)) return;
-      tell(l, { type: "people", people: [...l.peers].map((o) => ({ peer: o.id, login: o.login })) });
+  // The page let the doc go; the last one out writes the file and lets the doc go.
+  function leave(peer: Peer) {
+    const l = peer.live;
+    if (!l.peers.delete(peer)) return;
+    if (peer.viewing) people(l);
+    if (l.peers.size) return;
+    void queued(l, async () => {
+      if (l.peers.size) return; // someone came back meanwhile
+      await write(l);
       if (l.peers.size) return;
-      void queued(l, async () => {
-        if (l.peers.size) return; // someone came back meanwhile
-        await write(l);
-        if (l.peers.size) return;
-        l.gone = true;
-        unwatchFile(l.file);
-        open.delete(l.file);
-      });
+      l.gone = true;
+      unwatchFile(l.file);
+      open.delete(l.file);
+    });
+  }
+
+  function sync(peer: Peer, message: Uint8Array) {
+    const l = peer.live;
+    const before = A.getHeads(l.doc);
+    try {
+      [l.doc, peer.sync] = A.receiveSyncMessage(l.doc, peer.sync, message);
+    } catch (e) {
+      return log(`${l.file}: a bad sync message from ${peer.login}: ${String(e)}`);
+    }
+    if (A.equals(before, A.getHeads(l.doc))) syncTo(l, peer);
+    else changed(l);
+  }
+
+  return {
+    // One browser page, for as long as its socket lasts: the docs it opens on it, and what it says about each.
+    connect(socket: Socket, login: string, find: Find): Page {
+      const docs = new Map<number, Peer | null>(); // null: being opened
+      let closed = false;
+      const gone = (n: number, code: number, reason: string) => socket.readyState === 1 && socket.send(JSON.stringify({ type: "gone", n, code, reason }));
+      async function openDoc(n: number, repo: string, path: string, have: string) {
+        if (docs.has(n)) return;
+        if (docs.size >= MAX_DOCS) return gone(n, 4429, "Too many documents open.");
+        docs.set(n, null);
+        let peer: Peer;
+        try {
+          const doc = await find(repo, path);
+          if (!doc) {
+            docs.delete(n);
+            return gone(n, 4404, "No such document.");
+          }
+          peer = await enter(doc.file, doc.committed, { socket, n, login, drop: () => docs.delete(n) }, have);
+        } catch (e) {
+          log(`live ${path}: ${String(e)}`);
+          docs.delete(n);
+          return gone(n, 4500, "Couldn't open the document.");
+        }
+        if (closed || !docs.has(n)) return leave(peer); // the page left, or closed the doc, meanwhile
+        docs.set(n, peer);
+      }
+      return {
+        receive(data: string | Uint8Array) {
+          if (typeof data !== "string") {
+            if (data.length < 5 || data[0] !== 1) return;
+            const peer = docs.get(new DataView(data.buffer, data.byteOffset).getUint32(1, true));
+            if (peer && !peer.live.gone) sync(peer, data.subarray(5));
+            return;
+          }
+          let m: { type?: string; n?: unknown; repo?: unknown; path?: unknown; have?: unknown; on?: unknown; from?: unknown; to?: unknown; back?: unknown; id?: unknown; heads?: unknown };
+          try {
+            m = JSON.parse(data);
+          } catch {
+            return;
+          }
+          const n = m.n;
+          if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) return;
+          if (m.type === "open") return void (typeof m.repo === "string" && typeof m.path === "string" && openDoc(n, m.repo, m.path, typeof m.have === "string" ? m.have : ""));
+          const peer = docs.get(n);
+          if (m.type === "close") {
+            docs.delete(n);
+            if (peer) leave(peer);
+            return;
+          }
+          if (!peer || peer.live.gone) return;
+          const l = peer.live;
+          if (m.type === "view" && peer.viewing !== (m.on === true)) {
+            peer.viewing = m.on === true;
+            people(l);
+            if (peer.viewing) for (const o of l.peers) if (o.cursor && o.viewing && o !== peer) say(peer, { type: "cursor", peer: o.id, login: o.login, ...o.cursor });
+          } else if (m.type === "cursor" && typeof m.from === "string" && typeof m.to === "string" && m.from.length + m.to.length < 200) {
+            peer.cursor = { from: m.from, to: m.to, back: m.back === true };
+            if (peer.viewing) tell(l, { type: "cursor", peer: peer.id, login: peer.login, ...peer.cursor }, peer);
+          } else if (m.type === "flush" && typeof m.id === "string" && Array.isArray(m.heads)) {
+            peer.flushes.push({ id: m.id, heads: m.heads.map(String) });
+            changed(l);
+          }
+        },
+        close() {
+          closed = true;
+          for (const p of docs.values()) if (p) leave(p);
+          docs.clear();
+        },
+      };
     },
 
     // Before a commit: the file as the doc is now.
@@ -198,7 +266,7 @@ export function liveDocs(dir: string, log: (m: string) => void = () => {}) {
     committed(file: string) {
       void open.get(file)?.then((l) => tell(l, { type: "committed", value: (l.committed = true) }), () => {});
     },
-    // The file is being moved or deleted: written first, then its doc and browsers let go (they reopen it where it went).
+    // The file is being moved or deleted: written first, then its doc and the pages on it let go (they reopen it where it went).
     async forget(file: string) {
       const l = await open.get(file)?.catch(() => null);
       if (l) {
@@ -207,7 +275,11 @@ export function liveDocs(dir: string, log: (m: string) => void = () => {}) {
         clearTimeout(l.timer);
         unwatchFile(file);
         open.delete(file);
-        for (const p of l.peers) p.socket.close(4000, "moved");
+        for (const p of l.peers) {
+          say(p, { type: "gone", code: 4000, reason: "moved" });
+          p.drop();
+        }
+        l.peers.clear();
       }
       await unlink(store(file)).catch(() => {});
     },

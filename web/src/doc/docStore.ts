@@ -46,7 +46,7 @@ type DocState = {
 };
 
 // A fresh object with every key each time: the store merges into the object it holds.
-const idle = (): Status => ({ saving: false, dirty: false, error: undefined, commit: "", people: [], online: false, baseHead: "" });
+const idle = (): Status => ({ saving: false, dirty: false, error: undefined, commit: "", people: [], online: false, baseHead: "", catchingUp: false });
 const [state, set] = createStore<DocState>({
   session: null,
   opening: "",

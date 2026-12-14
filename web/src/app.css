@@ -90,6 +90,9 @@ emoji-picker {
 .rl-comment.active { background: var(--hl-on); }
 /* an outline click's target (flash.ts): held a moment, then faded out */
 .rl-flash { border-radius: 4px; animation: rl-flash 1.6s ease-out forwards; }
+/* a status worth showing only if it lasts ("Updating…"): invisible for its first 300 ms */
+.rl-late { animation: rl-late 0s .3s both; }
+@keyframes rl-late { from { opacity: 0; } to { opacity: 1; } }
 @keyframes rl-flash {
   0%, 35% { background: rgba(35, 131, 226, .25); }
   100% { background: transparent; }

@@ -9,7 +9,7 @@ import { idbDelete, idbGet, idbPut } from "../idb.ts";
 import { findConflicts } from "../doc/regions.ts";
 import { REPLAY_VERSION, replay } from "../doc/replay.ts";
 import { iconOf } from "../doc/docSelectors.ts";
-import { DocReset, anchor, resolve, type AgentMark, type Anchor, type RLDoc, type RefUpdate, type Session as Contract, type Status } from "./contract.ts";
+import { DocReset, anchor, resolve, type AgentMark, type Anchor, type RLDoc, type RefUpdate, type RepoOpened, type Session as Contract, type Status } from "./contract.ts";
 import { HubAdapter } from "./hub.ts";
 
 type Meta = { docId: string; branch: string; path: string; commit: string; heads: string[]; replayVersion: number };
@@ -79,7 +79,7 @@ const fileAt = (repo: string, path: string, sha: string) => cachedGet(`/repos/${
 
 // The texts of many files at one commit in one GraphQL call (blobs have no connections: about a point a call), put
 // where fileAt looks, so background sync then reads them from this browser. One REST call a file before.
-export async function prefetchTexts(repo: string, sha: string, paths: string[]) {
+async function prefetchTexts(repo: string, sha: string, paths: string[]) {
   const key = (p: string) => `raw /repos/${repo}/contents/${encPath(p)}?ref=${sha}`;
   const missing: string[] = [];
   for (const p of paths) if (!(await idbGet("http", key(p)))) missing.push(p);
@@ -98,7 +98,7 @@ export async function prefetchTexts(repo: string, sha: string, paths: string[]) 
 // Background sync, read-only: bring this browser's copy of a doc up to its snapshot so opening it is instant.
 // Files nobody opened yet have no snapshot; their text at `branchHead` is fetched so the first open is quicker.
 // `isOpen` is checked right before writing: an open file's Session owns its copy. Returns the doc's icon.
-export async function syncCopy(repo: string, branch: string, path: string, snapshot: string, branchHead: string, isOpen: () => boolean): Promise<string> {
+async function syncCopy(repo: string, branch: string, path: string, snapshot: string, branchHead: string, isOpen: () => boolean): Promise<string> {
   if (snapshot === ZERO) return iconOf(lf(await fileAt(repo, path, branchHead)));
   const key = docKey(repo, branch, path);
   const local = await idbGet<Local>("docs", key);
@@ -119,6 +119,33 @@ export async function syncCopy(repo: string, branch: string, path: string, snaps
   const icon = iconOf(doc.text);
   if (!isOpen()) await idbPut("docs", key, { docId: snap.meta.docId, bytes: A.save(doc), crlf, crdtHead: snapshot, icon, kept: A.getHeads(theirs).join() } satisfies Local);
   return icon;
+}
+
+function sleep(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+// After a repo opens: every doc of the branch is brought into this browser, so any file then opens at once.
+// Read-only: it never creates snapshots. Stops when GitHub can't be reached (the caller says so).
+export async function repoOpened(repo: string, branch: string, docs: string[], on: RepoOpened) {
+  const [heads, head] = await Promise.all([snapshotHeads(repo, branch), headOf(repo, branch)]);
+  // every doc's text at head in one GraphQL call (the unopened ones are synced from it; the others take their line
+  // endings from it), instead of one REST call each
+  await prefetchTexts(repo, head, docs).catch(() => {});
+  // four at a time: GitHub's latency (~400 ms per request), not bandwidth, is the limit
+  const queue = docs.slice();
+  const worker = async () => {
+    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+      while (on.opening()) await sleep(200);
+      if (on.stale()) return;
+      const p = path;
+      if (on.isOpen(p)) continue;
+      on.icon(p, await syncCopy(repo, branch, p, heads.get(await snapshotRef(branch, p)) ?? ZERO, head, () => on.isOpen(p)));
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (!on.stale()) console.log(`[rl] synced ${docs.length} docs of ${repo}@${branch} in the background`);
 }
 
 export class Session implements Contract {

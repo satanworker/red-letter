@@ -9,7 +9,7 @@ import type { Context } from "hono";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { copyFile, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -200,15 +200,36 @@ export default function plugin(bb: BbPluginApi, options: Options = {}) {
 
   bb.http.route("GET", "/repos", async (c) => c.json((await repos()).map((r) => ({ name: r.name, title: r.title }))));
 
-  // A repo's Markdown files as git sees them (tracked, or new and not ignored), and the branch checked out.
+  // A repo's Markdown files as git sees them (tracked, or new and not ignored).
+  async function docsIn(repo: Repo): Promise<string[]> {
+    const names = (await git(repo.root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"])).split("\0");
+    return names.filter((p) => p && !p.split("/").some((part) => part.startsWith(".")) && existsSync(join(repo.root, p))).sort().slice(0, 5000);
+  }
+  // Them, and the branch checked out.
   bb.http.route("GET", "/docs", async (c) => {
     const repo = await checkout(c.req.query("repo")).catch((e: Error) => e);
     if (repo instanceof Error) return c.json({ error: `Couldn't clone ${c.req.query("repo")} as imp: ${repo.message}` }, 502);
     if (!repo) return c.json({ error: "No such repository." }, 404);
-    const names = (await git(repo.root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"])).split("\0");
-    const docs = names.filter((p) => p && !p.split("/").some((part) => part.startsWith(".")) && existsSync(join(repo.root, p))).sort();
     const branch = (await git(repo.root, ["branch", "--show-current"])).trim() || "main";
-    return c.json({ docs: docs.slice(0, 5000), branch });
+    return c.json({ docs: await docsIn(repo), branch });
+  });
+
+  // Every doc's title (its first "# " heading), for the sidebar's icons: one request, where the app read every doc.
+  // shortcut: looked for in the doc's first KB, code fences not skipped; the icon is right once the doc is opened
+  bb.http.route("GET", "/titles", async (c) => {
+    const repo = await checkout(c.req.query("repo")).catch(() => null);
+    if (!repo) return c.json({ error: "No such repository." }, 404);
+    const titles: Record<string, string> = {};
+    const buf = Buffer.alloc(1024);
+    for (const path of await docsIn(repo)) {
+      const file = await fileOf(repo, path, [".md"]);
+      const f = file && (await open(file, "r").catch(() => null));
+      if (!f) continue;
+      const { bytesRead } = await f.read(buf, 0, buf.length, 0).finally(() => f.close());
+      const title = /^ {0,3}# +(.*)$/m.exec(buf.toString("utf8", 0, bytesRead))?.[1];
+      if (title) titles[path] = title.slice(0, 200);
+    }
+    return c.json(titles);
   });
 
   // sha: the copy the asker has; the same one isn't sent again.

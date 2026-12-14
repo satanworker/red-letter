@@ -8,18 +8,21 @@ import * as A from "@automerge/automerge";
 import { Repo, type DocHandle } from "@automerge/automerge-repo";
 import { HttpError, api, rawUrl, wsUrl } from "../bb/github.ts";
 import { change, fileUrl } from "../bb/repoService.ts";
-import { iconOf } from "../doc/docSelectors.ts";
+import { firstEmoji } from "../doc/docSelectors.ts";
 import { toast } from "../toast.ts";
-import { anchor, resolve, type Anchor, type RLDoc, type Session as Contract, type Status } from "./contract.ts";
+import { anchor, resolve, type Anchor, type RLDoc, type RepoOpened, type Session as Contract, type Status } from "./contract.ts";
 
-// What repoStore keeps in step with git for the docs that aren't open: nothing to keep here but the sidebar's icons.
+// The site's snapshot refs: none here.
 export const NO_SNAPSHOT = "";
 export const snapshotRef = async (_branch: string, path: string) => path;
 export const snapshotHeads = async (_repo: string, _branch: string, _fresh?: boolean) => new Map<string, string>();
-export const prefetchTexts = async (_repo: string, _sha: string, _paths: string[]) => {};
 export const forgetCopy = async (_repo: string, _branch: string, _path: string) => {};
-export const syncCopy = async (repo: string, _branch: string, path: string, _snapshot?: string, _head?: string, _isOpen?: () => boolean): Promise<string> =>
-  iconOf((await api<{ text: string }>(fileUrl(repo, path))).text);
+// After a repo opens: the sidebar's icons, from every doc's title in one request. Nothing is brought in.
+export async function repoOpened(repo: string, _branch: string, docs: string[], on: RepoOpened) {
+  const titles = await api<Record<string, string>>(`titles?repo=${encodeURIComponent(repo)}`);
+  if (on.stale()) return;
+  for (const p of docs) if (!on.isOpen(p)) on.icon(p, firstEmoji(titles[p] ?? ""));
+}
 
 // Someone else's selection on the file, as Automerge cursors (Session.anchor's); back: the caret is at `from`.
 export type Caret = { login: string; from: string; to: string; back: boolean };

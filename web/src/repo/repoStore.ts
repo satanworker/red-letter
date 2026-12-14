@@ -748,41 +748,23 @@ export async function openRoute(url: URL): Promise<void> {
 }
 
 let syncRun = 0;
-function sleep(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-}
-
-// After a repo opens: bring every doc of the branch into this browser, one at a time, so any file then opens at
-// once. Opening a file always goes first: the loop waits while one is opening. Read-only:
-// it never creates snapshots. Stops when another repo or branch opens, or when GitHub can't be reached.
+// After a repo opens: the sidebar's list is refreshed, then the sync engine does what it does for the docs that
+// aren't open (the site brings each into this browser, so any file then opens at once) and reports their icons.
+// Opening a file always goes first. Stops when another repo or branch opens.
 async function syncAll(repo: string, branch: string, cached: string[]) {
   const run = ++syncRun;
   clearIcons(); // another repo or branch: its docs' icons come in as they sync
   try {
-    const [docs, heads, head] = await Promise.all([listDocs(repo, branch), syncEngine.snapshotHeads(repo, branch), branchHead(repo, branch)]);
-    // the sidebar showed this browser's last list; files added or removed since show up now
-    if (run === syncRun && docs.join("\n") !== cached.join("\n")) set("docs", docs);
-    // every doc's text at head in one GraphQL call (the unopened ones are synced from it; the others take their line
-    // endings from it), instead of one REST call each
-    await syncEngine.prefetchTexts(repo, head, docs).catch(() => {});
-    // four at a time: GitHub's latency (~400 ms per request), not bandwidth, is the limit
-    const queue = docs.slice();
-    const worker = async () => {
-      for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-        while (doc.opening) await sleep(200);
-        if (run !== syncRun) return;
-        const p = path;
-        const isOpen = () => doc.opening === p || doc.session?.path === p;
-        if (isOpen()) continue;
-        const icon = await syncEngine.syncCopy(repo, branch, p, heads.get(await syncEngine.snapshotRef(branch, p)) ?? syncEngine.NO_SNAPSHOT, head, isOpen);
-        if (run === syncRun) noteIcon(p, icon);
-      }
-    };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    const docs = await listDocs(repo, branch);
     if (run !== syncRun) return;
-    console.log(`[rl] synced ${docs.length} docs of ${repo}@${branch} in the background`);
+    // the sidebar showed this browser's last list; files added or removed since show up now
+    if (docs.join("\n") !== cached.join("\n")) set("docs", docs);
+    await syncEngine.repoOpened(repo, branch, docs, {
+      icon: (path, icon) => void (run === syncRun && noteIcon(path, icon)),
+      opening: () => !!doc.opening,
+      isOpen: (path) => doc.opening === path || doc.session?.path === path,
+      stale: () => run !== syncRun,
+    });
   } catch (e) {
     console.warn("[rl] background sync stopped:", e);
   }

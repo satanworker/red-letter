@@ -88,16 +88,20 @@ export interface Session {
   remove(to?: string, also?: { plan: (parent: string) => Promise<{ tree: object[]; refs: RefUpdate[] }>; message: string }): Promise<void>;
 }
 
+// What the store tells and asks an engine while it works through a repo's docs. icon: a doc's icon, as learnt;
+// opening: a doc is being opened (it goes first: wait); isOpen: that doc has a Session, which owns its copy;
+// stale: another repo or branch opened since.
+export type RepoOpened = { icon(path: string, icon: string): void; opening(): boolean; isOpen(path: string): boolean; stale(): boolean };
+
 export interface SyncEngine {
   // repoId: GitHub's node id of the repo
   Session: new (repoName: string, repoId: string, branch: string, path: string, canWrite: boolean, user: User) => Session;
+  // The repo opened on `branch` with these docs: whatever the engine does for the ones that aren't open.
+  repoOpened(repo: string, branch: string, docs: string[], on: RepoOpened): Promise<void>;
   // The site's snapshot refs, which repoStore deletes and moves with the files they belong to (bb has none).
   NO_SNAPSHOT: string;
   snapshotRef(branch: string, path: string): Promise<string>;
   snapshotHeads(repo: string, branch: string, fresh?: boolean): Promise<Map<string, string>>;
-  // Background sync of the docs that aren't open; syncCopy answers with the doc's icon.
-  prefetchTexts(repo: string, sha: string, paths: string[]): Promise<void>;
-  syncCopy(repo: string, branch: string, path: string, snapshot: string, branchHead: string, isOpen: () => boolean): Promise<string>;
   // A doc moved away or deleted without being open: this browser's copy of it goes.
   forgetCopy(repo: string, branch: string, path: string): Promise<void>;
 }

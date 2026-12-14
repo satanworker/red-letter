@@ -6,6 +6,7 @@ How Red Letter got built, newest first. Live at [diff.satanworker.com](https://d
 
 - **A doc opened before on the page opens at once** (`web/src/syncEngine/bb.ts`): its Automerge copy is kept when you leave it, shown straight away, and merged with whatever the server got meanwhile once the socket is back. Before, every click waited for a new WebSocket and the whole doc, which over Tailscale took past the 300 ms "Opening …" mark. With 400 ms of latency: ~500 ms and "Opening …" before, 85–160 ms and no spinner now. A doc not opened yet on the page still waits for the server.
 - **The sync engines have a home in the code** (`web/src/syncEngine/`, `docs/adr/0001`, `GLOSSARY.md`): the site and bb keep docs in step in different ways (no server holding docs; a server holding them), so each has its own engine (`site.ts`, `bb.ts`) behind one contract (`contract.ts`) that the stores, selectors and editor use. Both are type-checked against it: a store calling what bb lacks fails `tsc` instead of breaking on a click. No change in behaviour.
+- **bb no longer reads every doc to draw the sidebar's icons** (`repoOpened` in the contract; `GET /titles` in `bb/server.ts`): the site's background sync, which copies every doc into the browser after a repo opens, lived in the shared `repoStore.ts`, so bb ran it too and downloaded each doc's whole text for its icon, four at a time. It is the site engine's now; bb asks once for every doc's title line.
 
 ## 2026-12-10: Live co-editing in bb
 

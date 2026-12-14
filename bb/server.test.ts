@@ -31,7 +31,7 @@ test("a checkout: docs listed, read, written over the copy read, committed and p
   sh(root, "add", "-A");
   sh(root, "commit", "-q", "-m", "start");
   sh(root, "push", "-q", "-u", "origin", "main");
-  await writeFile(join(dir, "secret.md"), "outside");
+  await writeFile(join(dir, "secret.md"), "# outside");
   await symlink(join(dir, "secret.md"), join(root, "link.md"));
 
   const { bb, harness } = createFakePluginHost({ pluginId: "red-letter" });
@@ -49,6 +49,8 @@ test("a checkout: docs listed, read, written over the copy read, committed and p
   assert.deepEqual((await call("GET", "/repos")).json, [{ name: "acme/docs", title: "Docs" }]);
   assert.deepEqual((await call("GET", "/docs?repo=acme%2Fdocs")).json, { docs: ["link.md", "plans/q1.md"], branch: "main" });
   assert.equal((await call("GET", "/docs?repo=acme%2Fnope")).status, 404);
+  // the sidebar's icons: every doc's title in one answer, without the one that is a link out of the checkout
+  assert.deepEqual((await call("GET", "/titles?repo=acme%2Fdocs")).json, { "plans/q1.md": "Q1" });
 
   const read = (await call("GET", file("plans/q1.md"))).json;
   assert.deepEqual([read.text, read.committed], ["# Q1\n", true]);
@@ -85,7 +87,7 @@ test("a checkout: docs listed, read, written over the copy read, committed and p
     assert.equal((await call("GET", file(path))).status, 404, path);
     assert.ok([404, 409].includes((await call("PUT", "/file", { repo: "acme/docs", path, text: "x", sha: "" })).status), path); // 409: there, not ours to make
   }
-  assert.equal(await readFile(join(dir, "secret.md"), "utf8"), "outside");
+  assert.equal(await readFile(join(dir, "secret.md"), "utf8"), "# outside");
   assert.ok(asImp.every((a) => ["commit", "pull", "push"].includes(a[0]!)), "only commits and GitHub go through imp");
   await harness.lifecycle.dispose();
 });

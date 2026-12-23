@@ -12,6 +12,7 @@ Design: [`docs/DESIGN.md`](docs/DESIGN.md). Spikes: [`experiments/RESULTS.md`](e
 |---|---|
 | `web/` | the app (TypeScript, Solid, CodeMirror 6, Automerge). Static, deployed as Cloudflare static assets plus a service worker |
 | `server/` | Go hub: WebSocket room router for live sync + GitHub App OAuth code exchange. Holds no data |
+| `bb/` | Red Letter as a [bb](https://getbb.app) plugin: the editor and comments on bb's Docs vaults, no GitHub or hub ([`bb/README.md`](bb/README.md)) |
 | `deploy/` | systemd user units and the Cloudflare Tunnel config used on home-satan |
 
 ## Develop

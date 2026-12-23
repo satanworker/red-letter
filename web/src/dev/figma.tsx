@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { startComment } from "../doc/docStore.ts";
-import type { AgentMark } from "../doc/session.ts";
+import type { AgentMark } from "../syncEngine/contract.ts";
 import { showFixture } from "./fixture.ts";
 
 const sentence = "Git is canonical. The CRDT is the live working copy of one file on one branch.";

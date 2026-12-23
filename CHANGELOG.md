@@ -2,6 +2,31 @@
 
 How Red Letter got built, newest first. Live at [diff.satanworker.com](https://diff.satanworker.com); the design and current status are in [docs/DESIGN.md](docs/DESIGN.md).
 
+## 2026-12-14: bb keeps every tab's doc live over one connection; the sync engines get a home
+
+- **In bb, a page has one connection for all its docs** (`bb/live.ts`, `web/src/syncEngine/bb.ts`), where each open doc had its own: every click waited for a new WebSocket and the whole doc, which over Tailscale took past the 300 ms "Opening …" mark. Nothing lives on the connection that the page can't send again: after a drop it opens each doc anew, says which doc it holds, and the sync protocol works out the rest.
+- **Every doc with a tab is live**, so switching tabs shows current text at once. Checked in Chromium: an agent's write to a background tab's file was on the page before the tab was clicked, and showed 5 ms after the click.
+- **Away, the page lets the connection go** (`setAway`; `web/src/bb/main.tsx` watches): when bb shows something else, or the browser tab is hidden or covered, for more than a second. Back, it catches up. Until now a bb window that had ever opened a doc held it on the server for as long as the window lived, and showed its person as "here" while they were in a chat (measured: still connected 60 s after leaving).
+- **"Here" means on screen**: a doc in a background tab doesn't put you among its people, and a caret shows only for someone looking at it.
+- **"Updating…" by the save state** (`Status.catchingUp`, both versions) while the text shown is this browser's copy and what others did meanwhile is still on its way: on the site after a doc opens from the browser's copy, in bb after coming back. Only if it lasts over 300 ms.
+- **The sync engines have a home in the code** (`web/src/syncEngine/`, `docs/adr/0001`, `GLOSSARY.md`): the site and bb keep docs in step in different ways (no server holding docs; a server holding them), so each has its own engine (`site.ts`, `bb.ts`) behind one contract (`contract.ts`) that the stores, selectors and editor use. Both are type-checked against it: a store calling what bb lacks fails `tsc` instead of breaking on a click. No change in behaviour.
+- **bb no longer reads every doc to draw the sidebar's icons** (`repoOpened` in the contract; `GET /titles` in `bb/server.ts`): the site's background sync, which copies every doc into the browser after a repo opens, lived in the shared `repoStore.ts`, so bb ran it too and downloaded each doc's whole text for its icon, four at a time. It is the site engine's now; bb asks once for every doc's title line.
+- **Clicking a file opens it in the tab you're on**; ⌘/Ctrl+click, or "Open in new tab" in a file's menu, gives it a tab of its own (`openRoute` in `repoStore.ts`). Every click used to add a tab, so the strip filled with files nobody chose to keep. A pull request's description still gets its own tab.
+
+## 2026-12-10: Live co-editing in bb
+
+- **Everyone on a doc in bb types into the same text, character by character** (`bb/live.ts`): the plugin server holds the file's Automerge doc and syncs it with each browser over a WebSocket, as the hub does for the site. Before, each browser wrote the whole file after a pause in typing and read it every 3 s; two people in the same paragraph got "your version was kept".
+- **Agents still read and write the file.** The server writes the doc's text to it within a quarter second of a change, also while typing goes on, and an agent's write is applied where the file last was, so it merges with whatever was typed meanwhile.
+- **Editing indicators:** each other person's caret, with their name, and their selection, in a colour of their own; their avatars in the header as on the site.
+
+## 2026-12-09: Red Letter as a bb plugin
+
+- **`bb/`: the app on git checkouts of the bb server**, installed with `bb plugin install`: the company docs repo and every bb project that is a GitHub checkout. It is the same app, built a second time (`web/build-bb.ts`) with only its services swapped (`web/src/bb/`): `github.ts`, `repoService.ts`, `pulls.ts`, `session.ts` and `sync.ts` read and write the checkout's files through the plugin's routes instead of GitHub, Automerge and the hub. The screens and stores are untouched, so the file tree, tabs, palette, outline and comments are the site's. Typing is written to the file at once (what someone else wrote meanwhile, an agent answering a comment, is merged into the open editor); **Save commits the file and pushes it as imp** (`imp git`).
+- **One flag, `GITHUB`** (`github.ts`), hides what needs git where there is none: drafts, pull requests, the branch picker, History, Share.
+- **"Add to chat" beside "Add a comment"** on a selection, in bb only (`doc/chat.ts`): comments are for people, the chat is for the agent. On the Red Letter page it asks which chat and opens it in bb's side panel with the selection quoted in its composer; in a thread's side panel (its "+": a doc beside the chat) it goes to that thread's composer.
+- Comments stay in the file, so bb's agent reads and answers them as `@imp` (`bb/skills/red-letter`).
+- `main.tsx`'s global listeners moved to `listeners.ts`, and `keyLabel`/`keysOf` to `palette/keys.ts`, for the second entry to share.
+
 ## 2026-11-27: The comment panel follows the text
 
 - **Clicking a comment in the text scrolls the panel to its card** (⌘⌥N / ⌘⌥P too); in a doc with many comments the card could be far out of view. Typing afterwards doesn't pull a panel you scrolled away back to it.

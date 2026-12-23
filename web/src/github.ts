@@ -4,6 +4,8 @@
 import { idbClear, idbGet, idbPut } from "./idb.ts";
 import { noteGraphqlLimited, noteResponse } from "./rate.ts";
 
+// false where the files aren't GitHub's (the bb plugin's build, bb/github.ts): no branches, pull requests or history to show
+export const GITHUB: boolean = true;
 export const APP_SLUG = "red-letter-diff";
 const CLIENT_IDS = { app: "Iv23liTw70O2dgREat8o", oauth: "Ov23liCuqRqQVEAWuFcA" };
 export type AuthKind = keyof typeof CLIENT_IDS;

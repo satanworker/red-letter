@@ -1,7 +1,7 @@
 // Dev pages (/__figma, /__stress): the editor screen on a local doc, with no GitHub, hub or IndexedDB behind it.
 import { Repo } from "@automerge/automerge-repo";
 import { docChanged, fixtureDoc } from "../doc/docStore.ts";
-import type { AgentMark, RLDoc, Session } from "../doc/session.ts";
+import type { AgentMark, RLDoc, Session } from "../syncEngine/contract.ts";
 import { fixtureRepo } from "../repo/repoStore.ts";
 
 type Fixture = { text: string; docs: string[]; path: string; marks?: Record<string, AgentMark>; imageUrl?: (src: string) => Promise<string | null> };
@@ -48,7 +48,7 @@ export function showFixture(f: Fixture): Session {
   fixtureDoc({
     session,
     login: "satanworker",
-    status: { saving: false, dirty: false, commit: "9d164de52712fd3d5373d4f8ae31e3de0b80ad35", people: [], online: true, baseHead: "" },
+    status: { saving: false, dirty: false, commit: "9d164de52712fd3d5373d4f8ae31e3de0b80ad35", people: [], online: true, baseHead: "", catchingUp: false },
     picked: true,
     tab: "comments",
   });

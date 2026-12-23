@@ -3,6 +3,7 @@
 // on it), Publish merges it, Cancel review leaves review mode (the PR stays open), Discard closes it and deletes the
 // branch (a draft made here only). Who can start one: canStartDraft.
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { GITHUB } from "../github.ts";
 import { doc, toggleChanges, updateDraft } from "../doc/docStore.ts";
 import { pulls } from "./pullsStore.ts";
 import { selectDraftStatus } from "../doc/docSelectors.ts";
@@ -32,7 +33,7 @@ export function onDraft(): boolean {
   return !!s && s.branch !== repo.repo?.default_branch && !isReviewBranch(s.branch) && (!!s.doc.base || !!doc.pr);
 }
 // A draft can start from any branch that isn't one (a protected main included: that's the point), with push access.
-export const canStartDraft = () => !!repo.repo?.permissions?.push && !!doc.session && !onDraft();
+export const canStartDraft = () => GITHUB && !!repo.repo?.permissions?.push && !!doc.session && !onDraft();
 export function promptDraft() {
   const name = prompt(`Name your draft (optional). Its edits stay off ${repo.branch} until you publish.`, "");
   if (name !== null) void startDraft(name);

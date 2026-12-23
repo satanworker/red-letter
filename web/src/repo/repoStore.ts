@@ -4,7 +4,8 @@ import { createStore } from "solid-js/store";
 import { clearIcons, clearReview, closeFile, doc, failDraft, noteDraft, noteIcon, openFile, refreshPr, runDraft } from "../doc/docStore.ts";
 import { refreshComments } from "../comments/commentsStore.ts";
 import { loadPulls, pulls, refreshPulls, setReviewing, showView, unfoldPr } from "../pulls/pullsStore.ts";
-import { NO_SNAPSHOT, forgetCopy, prefetchTexts, snapshotHeads, snapshotRef, syncCopy, type RefUpdate, type Session } from "../doc/session.ts";
+import type { RefUpdate, Session } from "../syncEngine/contract.ts";
+import { syncEngine } from "../syncEngine/index.ts";
 import { HttpError, authKind, completeSignIn, currentUser, encPath, repoPath, token, type User } from "../github.ts";
 import { approvePr, closePr, mergeInto, mergePr, openPr, openPrFrom, requestChanges, requestReviewers, reviewBranch, touchFile, type Pr } from "./pulls.ts";
 import { selectMoveTarget } from "./repoSelectors.ts";
@@ -110,7 +111,8 @@ export function openDocLink(from: string, href: string): boolean {
 
 // A tab is a file, a pull request's description or "Create new". Every file tab is on the workspace's branch (VS
 // Code's checkout): switching branch switches them all, so two tabs never show one file from two branches. Per repo,
-// kept across reloads. Opening one that has a tab goes to it; otherwise it gets a new tab right after the open one.
+// kept across reloads. Opening a file that has a tab goes to it; otherwise the open file's tab becomes its tab, and
+// ⌘/Ctrl+click (or "Open in new tab") gives it one of its own, so tabs are the files someone chose to keep at hand.
 export type Tab = { path: string } | { pull: number } | { blank: true };
 export const tabUrl = (full: string, t: Tab) => ("pull" in t ? pullUrl(full, t.pull) : "blank" in t ? newUrl(full) : blobUrl(full, state.branch, t.path));
 export const pullUrl = (full: string, n: number) => `/${full}/pull/${n}`;
@@ -124,8 +126,9 @@ function setTabs(tabs: Tab[]) {
   tabs = tabs.filter((t) => !seen.has(JSON.stringify(t)) && seen.add(JSON.stringify(t)));
   set("tabs", tabs);
   localStorage.setItem(tabsKey(state.repo!.full_name), JSON.stringify(tabs));
+  syncEngine.setTabs(state.repo!.full_name, state.branch, tabs.flatMap((t) => ("path" in t && t.path ? [t.path] : [])));
 }
-// `t` among the tabs: where it is, or right after `from` (in its place with `replace`: leaving "Create new"), or last
+// `t` among the tabs: where it is, or right after `from` (in its place with `replace`), or last
 function withTab(tabs: Tab[], t: Tab, from: Tab | null, replace = false): Tab[] {
   if (tabs.some((x) => sameTab(x, t))) return tabs;
   const at = from ? tabs.findIndex((x) => sameTab(x, from)) : -1;
@@ -222,14 +225,14 @@ async function rewrite(src: string, target: string | null, copy: boolean, messag
   const branch = state.branch;
   set("treeNote", { text: busy, error: false });
   try {
-    const heads = await snapshotHeads(r.full_name, branch, true);
+    const heads = await syncEngine.snapshotHeads(r.full_name, branch, true);
     const snapshots = async (paths: [string, string | null][], skip = "") => {
       const refs: RefUpdate[] = [];
       if (copy) return refs;
       for (const [p] of paths) {
-        const ref = await snapshotRef(branch, p);
+        const ref = await syncEngine.snapshotRef(branch, p);
         const sha = p !== skip && heads.get(ref);
-        if (sha) refs.push({ name: ref, beforeOid: sha, afterOid: NO_SNAPSHOT });
+        if (sha) refs.push({ name: ref, beforeOid: sha, afterOid: syncEngine.NO_SNAPSHOT });
       }
       return refs;
     };
@@ -256,7 +259,7 @@ async function rewrite(src: string, target: string | null, copy: boolean, messag
     }
     set("treeNote", null);
     if (state.repo !== r || state.branch !== branch) return null;
-    if (!copy) for (const [p] of paths) if (!open || p !== open.path) void forgetCopy(r.full_name, branch, p);
+    if (!copy) for (const [p] of paths) if (!open || p !== open.path) void syncEngine.forgetCopy(r.full_name, branch, p);
     return { paths: new Map(paths), open };
   } catch (e) {
     set("treeNote", null);
@@ -662,6 +665,8 @@ export async function openRoute(url: URL): Promise<void> {
     const full = info.full_name;
     // whatever opens from "Create new" takes its tab, like a browser's new tab page
     const replace = same && state.blank && rest[0] !== "new";
+    // and a file without a tab takes the open file's (a pull request's description keeps its own)
+    const inPlace = replace || (same && !state.pull);
     // "Create new" (Figma 180:411): the open doc stays, hidden, on the workspace's branch
     if (rest[0] === "new" && rest.length === 1) {
       const branch = same ? state.branch : info.default_branch;
@@ -721,7 +726,7 @@ export async function openRoute(url: URL): Promise<void> {
       }
       return;
     }
-    const tabs = withTab(kept, { path }, same ? activeTab() : null, replace);
+    const tabs = withTab(kept, { path }, same ? activeTab() : null, inPlace);
     set({ screen: "workspace", user, owner, name, repo: info, branch, docs, path, pull: 0, blank: false, message: "" });
     setTabs(path ? tabs : tabs.filter((t) => !("path" in t) || t.path));
     if (fresh) loadBranches(full, branch, stale);
@@ -747,41 +752,23 @@ export async function openRoute(url: URL): Promise<void> {
 }
 
 let syncRun = 0;
-function sleep(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-}
-
-// After a repo opens: bring every doc of the branch into this browser, one at a time, so any file then opens at
-// once. Opening a file always goes first: the loop waits while one is opening. Read-only:
-// it never creates snapshots. Stops when another repo or branch opens, or when GitHub can't be reached.
+// After a repo opens: the sidebar's list is refreshed, then the sync engine does what it does for the docs that
+// aren't open (the site brings each into this browser, so any file then opens at once) and reports their icons.
+// Opening a file always goes first. Stops when another repo or branch opens.
 async function syncAll(repo: string, branch: string, cached: string[]) {
   const run = ++syncRun;
   clearIcons(); // another repo or branch: its docs' icons come in as they sync
   try {
-    const [docs, heads, head] = await Promise.all([listDocs(repo, branch), snapshotHeads(repo, branch), branchHead(repo, branch)]);
-    // the sidebar showed this browser's last list; files added or removed since show up now
-    if (run === syncRun && docs.join("\n") !== cached.join("\n")) set("docs", docs);
-    // every doc's text at head in one GraphQL call (the unopened ones are synced from it; the others take their line
-    // endings from it), instead of one REST call each
-    await prefetchTexts(repo, head, docs).catch(() => {});
-    // four at a time: GitHub's latency (~400 ms per request), not bandwidth, is the limit
-    const queue = docs.slice();
-    const worker = async () => {
-      for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-        while (doc.opening) await sleep(200);
-        if (run !== syncRun) return;
-        const p = path;
-        const isOpen = () => doc.opening === p || doc.session?.path === p;
-        if (isOpen()) continue;
-        const icon = await syncCopy(repo, branch, p, heads.get(await snapshotRef(branch, p)) ?? NO_SNAPSHOT, head, isOpen);
-        if (run === syncRun) noteIcon(p, icon);
-      }
-    };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    const docs = await listDocs(repo, branch);
     if (run !== syncRun) return;
-    console.log(`[rl] synced ${docs.length} docs of ${repo}@${branch} in the background`);
+    // the sidebar showed this browser's last list; files added or removed since show up now
+    if (docs.join("\n") !== cached.join("\n")) set("docs", docs);
+    await syncEngine.repoOpened(repo, branch, docs, {
+      icon: (path, icon) => void (run === syncRun && noteIcon(path, icon)),
+      opening: () => !!doc.opening,
+      isOpen: (path) => doc.opening === path || doc.session?.path === path,
+      stale: () => run !== syncRun,
+    });
   } catch (e) {
     console.warn("[rl] background sync stopped:", e);
   }
